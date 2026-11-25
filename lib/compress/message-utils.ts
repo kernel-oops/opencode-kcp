@@ -1,6 +1,6 @@
 import type { PluginConfig } from "../config"
 import { validateMinimumReductionPercent } from "./low-yield"
-import { validateSummaryContent } from "./summary"
+import { MISSING_SUMMARY_MESSAGE, validateSummaryContent } from "./summary"
 import { classifyRewrite } from "./range-utils"
 import type { SessionState } from "../state"
 import { parseBoundaryId, type IdFormat } from "../message-ids"
@@ -54,7 +54,7 @@ export function validateArgs(args: CompressMessageToolArgs): void {
         }
 
         if (typeof entry?.summary !== "string" || entry.summary.trim().length === 0) {
-            throw new Error(`${prefix}.summary is required and must be a non-empty string`)
+            throw new Error(`${prefix}.${MISSING_SUMMARY_MESSAGE}`)
         }
         validateSummaryContent(entry.summary, prefix)
     }

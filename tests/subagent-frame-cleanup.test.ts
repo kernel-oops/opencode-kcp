@@ -10,7 +10,6 @@ import { transformSubagentResultOutput } from "../lib/subagents/subagent-results
 import {
     cleanExpectedFrame,
     expectedFrameParts,
-    expectedFrameWithRawBody,
     renderExpectedFrame,
     stripContentOnce,
 } from "./fixtures/subagent-cleanup"
@@ -123,20 +122,14 @@ test("outer-frame cleanup preserves all caller transitions across synthetic and 
                     const context = buildSearchContext(state, messages)
                     const boundary = { kind: "message" as const, rawIndex: 0, messageId: "parent" }
                     const selection = await resolveSelection(context, boundary, boundary)
-                    const summaryPrefix = `Summary\n\nThe following protected tools were used in this conversation as well:\n### Tool: ${tool}\n`
+
                     for (const cached of [true, false]) {
                         if (!cached) state.subAgentResultCache.clear()
                         assert.equal(
-                            await appendProtectedTools(
-                                client,
-                                state,
-                                true,
-                                "Summary",
-                                selection,
-                                context,
-                                [tool],
-                            ),
-                            summaryPrefix + expectedFrameWithRawBody(expected, raw.trim()),
+                            await appendProtectedTools(state, "Summary", selection, context, [
+                                tool,
+                            ]),
+                            `Summary\n\n### Worker sessions\nReports are not kept here; the summary above is their retained record. Use a session ID to continue that worker or to find it with recall.\n- ses_example | completed | `,
                         )
                         check("protected-" + cached)
                     }
@@ -230,8 +223,7 @@ test("ordinary legacy replacements gain framing before cleanup can cross receipt
                     }),
                 },
             }
-            // Raw protected expansion keeps the legacy format and selected text,
-            // before the ordinary caller introduces its required framing boundary.
+            // Compression leaves the receipt untouched before ordinary injection.
             const rawState = createSessionState(format)
             const rawContext = buildSearchContext(rawState, messages)
             const rawBoundary = { kind: "message" as const, rawIndex: 0, messageId: "parent" }
@@ -240,16 +232,10 @@ test("ordinary legacy replacements gain framing before cleanup can cross receipt
                 if (cached) rawState.subAgentResultCache.set("call", raw)
                 else rawState.subAgentResultCache.clear()
                 assert.equal(
-                    await appendProtectedTools(
-                        client,
-                        rawState,
-                        true,
-                        "Summary",
-                        rawSelection,
-                        rawContext,
-                        [tool],
-                    ),
-                    `Summary\n\nThe following protected tools were used in this conversation as well:\n### Tool: ${tool}\n${receipt.replace("old", raw)}`,
+                    await appendProtectedTools(rawState, "Summary", rawSelection, rawContext, [
+                        tool,
+                    ]),
+                    `Summary\n\n### Worker sessions\nReports are not kept here; the summary above is their retained record. Use a session ID to continue that worker or to find it with recall.\n- ses_example | completed | `,
                 )
                 assert.equal(part.state.output, receipt)
             }
@@ -279,10 +265,8 @@ test("ordinary legacy replacements gain framing before cleanup can cross receipt
             for (const cached of [true, false]) {
                 if (!cached) state.subAgentResultCache.clear()
                 assert.equal(
-                    await appendProtectedTools(client, state, true, "Summary", selection, context, [
-                        tool,
-                    ]),
-                    `Summary\n\nThe following protected tools were used in this conversation as well:\n### Tool: ${tool}\n${expectedFrameWithRawBody(expected, raw)}`,
+                    await appendProtectedTools(state, "Summary", selection, context, [tool]),
+                    `Summary\n\n### Worker sessions\nReports are not kept here; the summary above is their retained record. Use a session ID to continue that worker or to find it with recall.\n- ses_example | completed | `,
                 )
                 assert.equal(part.state.output, beforeProtected)
             }

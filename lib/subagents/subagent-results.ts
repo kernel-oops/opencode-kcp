@@ -52,6 +52,44 @@ export function getSubAgentId(part: any): string | null {
     return value.length > 0 ? value : null
 }
 
+// OpenCode 2.3.0+ subagent calls return at once with a "running" stub; the child's
+// results arrive later as <subagent> report messages. A stub is never a final result.
+export function isBackgroundSubagentStub(part: any): boolean {
+    if (part?.type !== "tool" || !["task", "subagent"].includes(part.tool)) return false
+    const metadata = part.state?.metadata
+    const output = part.state?.output
+    return (
+        metadata?.status === "running" ||
+        (typeof output === "string" &&
+            output.startsWith("The subagent is working in the background (sessionID:"))
+    )
+}
+
+const REPORT_REGEX =
+    /^<subagent sessionID="([^"]+)" state="([^"]+)"(?: description="([^"]*)")?[^\n]*>\n[\s\S]*\n<\/subagent>$/
+
+/** A core <subagent> report message (one per child idle period), or null. */
+export function parseSubagentReport(
+    text: unknown,
+): { childId: string; state: string; description: string } | null {
+    if (typeof text !== "string") return null
+    const match = REPORT_REGEX.exec(text)
+    return match ? { childId: match[1], state: match[2], description: match[3] ?? "" } : null
+}
+
+/** The report text of a user-role message, when that message is a <subagent> report. */
+export function subagentReportOf(
+    message: WithParts,
+): { childId: string; state: string; description: string; text: string } | null {
+    if (message?.info?.role !== "user") return null
+    const parts = Array.isArray(message.parts) ? message.parts : []
+    const texts = parts.filter((part) => part.type === "text" && typeof part.text === "string")
+    if (texts.length !== 1) return null
+    const text = (texts[0] as { text: string }).text
+    const report = parseSubagentReport(text)
+    return report ? { ...report, text } : null
+}
+
 export function buildSubagentResultText(messages: WithParts[]): string {
     const assistantMessages = messages.filter((message) => message.info.role === "assistant")
     if (assistantMessages.length === 0) {

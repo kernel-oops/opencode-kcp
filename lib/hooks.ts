@@ -16,6 +16,7 @@ import {
 } from "./messages"
 import { renderSystemPrompt, type PromptStore } from "./prompts"
 import { buildProtectedToolsExtension } from "./prompts/extensions/system"
+import { autoCompactCeiling } from "./prompts/extensions/nudge"
 import {
     applyPendingCompressionDurations,
     buildCompressionTimingKey,
@@ -62,11 +63,12 @@ export function createSystemPromptHandler(
     prompts: PromptStore,
 ) {
     return async (
-        input: { sessionID?: string; model: { limit: { context: number } } },
+        input: { sessionID?: string; model: { limit: { context: number; input?: number } } },
         output: { system: string[] },
     ) => {
         if (input.model?.limit?.context) {
             state.modelContextLimit = input.model.limit.context
+            state.modelAutoCompactAt = autoCompactCeiling(input.model.limit)
             logger.debug("Cached model context limit", { limit: state.modelContextLimit })
         }
 

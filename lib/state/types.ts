@@ -35,6 +35,10 @@ export type CompressionMode = "range" | "message"
 /** Protected bytes observed at creation; not historical finality or terminal success. */
 export interface ProtectedChildEvidence {
     version: 1
+    /** Corrupt persisted evidence must never be upgraded as merely missing. */
+    invalid?: true
+    /** Lossless quarantine: never discard corrupt or unknown persisted reports. */
+    rejectedEvidence?: unknown
     complete: boolean
     entries: Array<{
         capturedBlockId: number
@@ -43,6 +47,8 @@ export interface ProtectedChildEvidence {
         childSessionId: string
         payload: string
         payloadHash: string
+        /** Presentation only: full payload remains retained in this entry. */
+        pointer?: true
     }>
 }
 
@@ -111,6 +117,8 @@ export interface Nudges {
     contextLimitAnchors: Set<string>
     turnNudgeAnchors: Set<string>
     iterationNudgeAnchors: Set<string>
+    /** Context status line frozen when each anchor was created, so re-rendering keeps the cached prefix. */
+    anchorStatus?: Map<string, string>
 }
 
 export interface SessionState {
@@ -120,8 +128,6 @@ export interface SessionState {
     manualMode: false | "active" | "compress-pending"
     compressPermission: "ask" | "allow" | "deny" | undefined
     pendingManualTrigger: PendingManualTrigger | null
-    /** Transient observation; deliberately not persisted. */
-    lowYield: { assistantID: string; threshold: number } | null
     prune: Prune
     nudges: Nudges
     stats: SessionStats
@@ -133,5 +139,7 @@ export interface SessionState {
     lastCompaction: number
     currentTurn: number
     modelContextLimit: number | undefined
+    /** OpenCode's automatic-compaction input ceiling for the current model, when known. */
+    modelAutoCompactAt?: number
     systemPromptTokens: number | undefined
 }

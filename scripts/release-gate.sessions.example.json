@@ -1,0 +1,4 @@
+[
+    { "id": "ses_EXAMPLE0000000000000000001", "note": "a large controller session" },
+    { "id": "ses_EXAMPLE0000000000000000002", "note": "a session near the compaction ceiling" }
+]

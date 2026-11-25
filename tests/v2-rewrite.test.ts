@@ -4,6 +4,7 @@ import fs from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { createHash } from "node:crypto"
 import { syncBuiltinESMExports } from "node:module"
+import { shortenSummaryForView } from "../lib/compress/summary"
 const root = await fs.mkdtemp(resolve(".impl-private/c3-public-"))
 for (const key of [
     "HOME",
@@ -264,7 +265,7 @@ async function fixture(mode = "range", child = false) {
     }
 }
 
-test("F public primary lifecycle: native usage, rejected C atomicity, one advisory, no persistence", async () => {
+test("public primary lifecycle: native usage, rejected C atomicity, no advisory or persistence", async () => {
     const f = await fixture()
     try {
         // The caller is authoritative native history, not a projected WithParts record.
@@ -381,9 +382,21 @@ test("F public primary lifecycle: native usage, rejected C atomicity, one adviso
         f.entries.push(successor)
         const event = await f.primary()
         const text = JSON.stringify(event.messages)
-        assert.match(text, /1000 → 900/)
-        assert.ok(text.includes(COMPRESS_INPUT_ARCHIVE_MARKER))
-        assert.equal(text.split("Observed next-prompt input usage").length - 1, 1)
+        assert.doesNotMatch(text, /Observed next-prompt input usage/)
+        // The successor is in the same (current) turn, so earlier calls keep the shortened form.
+        assert.ok(
+            event.messages
+                .flatMap((message: any) => message.content)
+                .some(
+                    (part: any) =>
+                        part.type === "tool-call" &&
+                        part.name === "compress" &&
+                        part.input.content.every((entry: any) =>
+                            entry.summary.endsWith(" … [shortened in this view]"),
+                        ),
+                ),
+        )
+        assert.equal(text.split("Observed next-prompt input usage").length - 1, 0)
         assert.doesNotMatch(
             JSON.stringify((await f.primary()).messages),
             /Observed next-prompt input usage/,
@@ -496,14 +509,19 @@ test("active summary rewrite forgets obsolete prose while retaining current auth
         assert.ok(active.summary.includes(retained))
         assert.ok(!active.summary.includes("Obsolete failed experiment"))
         assert.ok(JSON.stringify(after.messages).includes(retained))
-        assert.ok(!JSON.stringify(after.messages).includes("Obsolete failed experiment"))
+        // Historical calls keep only their fixed short excerpt, not the full obsolete narrative.
+        const oldCall = after.messages
+            .find((message: any) => message.id === "origin-first")
+            .content.find((part: any) => part.type === "tool-call")
+        assert.equal(oldCall.input.content[0].summary, shortenSummaryForView(obsolete + retained))
+        assert.ok(!JSON.stringify(after.messages).includes(obsolete))
     } finally {
         f.stop()
     }
 })
 
 for (const child of [false, true])
-    test(`public primary rewrite lifecycle preserves native data${child ? " and protected A without latest-child reads" : ""}`, async () => {
+    test(`public primary rewrite lifecycle preserves native data${child ? " and worker locator without latest-child reads" : ""}`, async () => {
         const f = await fixture("range", child)
         try {
             const parsed = f.compress.input.parse(f.ordinary)
@@ -526,7 +544,7 @@ for (const child of [false, true])
             const call = after.messages
                 .find((message: any) => message.id === "origin-second")
                 .content.find((part: any) => part.type === "tool-call")
-            assert.equal(call.input.content[0].summary, COMPRESS_INPUT_ARCHIVE_MARKER)
+            assert.equal(call.input.content[0].summary, "Short conclusion")
             assert.equal(
                 f.entries.find((entry) => entry.id === "origin-second").content[0].state.input
                     .content[0].summary,
@@ -548,9 +566,9 @@ for (const child of [false, true])
                 createHash("sha256").update(JSON.stringify("Short conclusion")).digest("hex"),
             )
             if (child) {
-                assert.ok(successor.summary.includes(f.A))
-                assert.ok(successor.summary.includes(f.raw))
-                assert.equal(successor.protectedChildEvidence.complete, true)
+                assert.ok(!successor.summary.includes(f.A))
+                assert.ok(!successor.summary.includes(f.raw))
+                assert.match(successor.summary, /### Worker sessions/)
             }
             const stable = (block: any) => {
                 const { createdAt, durationMs, deactivatedAt, ...record } = block
@@ -572,6 +590,27 @@ for (const child of [false, true])
             f.stop()
         }
     })
+
+test("public rewrite replaces a report with its worker locator", async () => {
+    const f = await fixture("range")
+    try {
+        const report =
+            '<subagent sessionID="child" state="completed" description="Review">\nPRIVATE REPORT TEXT\n</subagent>'
+        f.entries[1] = { id: "source", type: "user", text: report, time: { created: 2 } }
+        const first = await f.execute(f.ordinary, "first")
+        f.append(f.ordinary, first, "first")
+        await f.primary()
+        await f.barrier()
+        const second = await f.execute(f.rewrite, "second")
+        assert.match(second.content, /net DCP summary-token reduction/)
+        const saved = await f.persisted()
+        const summary = saved.prune.messages.blocksById["2"].summary
+        assert.match(summary, /- child \| completed \| Review/)
+        assert.doesNotMatch(summary, /PRIVATE REPORT TEXT/)
+    } finally {
+        f.stop()
+    }
+})
 
 test("actual schemas and pre-load dispatch reject invalid/mixed/unsupported flags", async () => {
     for (const mode of ["range", "message"]) {
@@ -681,7 +720,7 @@ test("compaction-prefix visibility is insufficient; manual and newer native comp
     }
 })
 
-test("new rewrite may elide while a legacy predecessor's own uncertain arguments remain", async () => {
+test("both rewrite and legacy predecessor calls are shortened without outgoing proof", async () => {
     const f = await fixture()
     try {
         const first = await f.execute(f.ordinary, "first")
@@ -706,8 +745,11 @@ test("new rewrite may elide while a legacy predecessor's own uncertain arguments
             event.messages
                 .find((message: any) => message.id === `origin-${id}`)
                 .content.find((part: any) => part.type === "tool-call")
-        assert.equal(call("first").input.content[0].summary, f.ordinary.content[0].summary)
-        assert.equal(call("second").input.content[0].summary, COMPRESS_INPUT_ARCHIVE_MARKER)
+        assert.equal(
+            call("first").input.content[0].summary,
+            shortenSummaryForView(f.ordinary.content[0].summary),
+        )
+        assert.equal(call("second").input.content[0].summary, "Short conclusion")
         await f.barrier()
         assert.equal(
             Object.hasOwn(
@@ -718,33 +760,6 @@ test("new rewrite may elide while a legacy predecessor's own uncertain arguments
         )
     } finally {
         f.stop()
-    }
-})
-
-test("public child legacy/incomplete/tampered evidence refuses despite current cache or receipt", async () => {
-    for (const kind of ["absent", "incomplete", "tampered"]) {
-        const f = await fixture("range", true)
-        try {
-            const first = await f.execute(f.ordinary, "first")
-            f.append(f.ordinary, first, "first")
-            const saved = await f.persisted(),
-                block = saved.prune.messages.blocksById["1"]
-            if (kind === "absent") delete block.protectedChildEvidence
-            if (kind === "incomplete") block.protectedChildEvidence.complete = false
-            if (kind === "tampered")
-                block.protectedChildEvidence.entries[0].payloadHash = "0".repeat(64)
-            await fs.writeFile(f.file, JSON.stringify(saved))
-            await f.switchToRange()
-            await f.primary()
-            await f.barrier()
-            const reads = f.childReads(),
-                before = await f.persisted()
-            await assert.rejects(f.execute(f.rewrite, kind))
-            assert.deepEqual(await f.persisted(), before)
-            assert.equal(f.childReads(), reads)
-        } finally {
-            f.stop()
-        }
     }
 })
 
@@ -784,7 +799,7 @@ test("adapter follow-up save failure stays committed and retains unproved argume
     }
 })
 
-test("public batches reject one growing member atomically, then commit and elide every proven member", async () => {
+test("public batches reject one growing member atomically, then commit every member", async () => {
     const f = await fixture()
     try {
         const ordinary: any = structuredClone(f.ordinary)
@@ -810,10 +825,9 @@ test("public batches reject one growing member atomically, then commit and elide
         const call = event.messages
             .find((message: any) => message.id === "origin-second")
             .content.find((part: any) => part.type === "tool-call")
-        assert.ok(
-            call.input.content.every(
-                (entry: any) => entry.summary === COMPRESS_INPUT_ARCHIVE_MARKER,
-            ),
+        assert.deepEqual(
+            call.input.content.map((entry: any) => entry.summary),
+            input.content.map((entry: any) => entry.summary),
         )
         assert.deepEqual((await f.persisted()).prune.messages.activeBlockIds, [3, 4])
     } finally {
@@ -935,7 +949,7 @@ test("explicit false remains ordinary reinsertion rather than an implicit equal-
             .find((message: any) => message.id === "origin-second")
             .content.find((part: any) => part.type === "tool-call")
         assert.equal(call.input.content[0].rewrite, false)
-        assert.equal(call.input.content[0].summary, COMPRESS_INPUT_ARCHIVE_MARKER)
+        assert.equal(call.input.content[0].summary, "Ordinary insertion")
     } finally {
         f.stop()
     }

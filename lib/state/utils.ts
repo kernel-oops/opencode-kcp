@@ -1,6 +1,7 @@
 import {
     childCaptureLineageMatches,
     validChildEvidence,
+    quarantineChildEvidence,
 } from "../compress/protected-child-evidence"
 import type {
     CompressionBlock,
@@ -262,7 +263,7 @@ export async function loadPruneMessagesState(
                                         ...entry,
                                     })),
                                 }
-                              : { version: 1 as const, complete: false, entries: [] },
+                              : quarantineChildEvidence(block.protectedChildEvidence),
                       }),
                 ...(typeof block.originalSummaryHash === "string" &&
                 /^[a-f0-9]{64}$/.test(block.originalSummaryHash)
@@ -312,7 +313,7 @@ export async function loadPruneMessagesState(
 
     for (const block of state.blocksById.values()) {
         if (block.protectedChildEvidence && !childCaptureLineageMatches(block, state.blocksById))
-            block.protectedChildEvidence = { version: 1, complete: false, entries: [] }
+            block.protectedChildEvidence = quarantineChildEvidence(block.protectedChildEvidence)
     }
 
     // Grant proof only to records which survived validation without alteration.
@@ -370,7 +371,6 @@ export function getActiveSummaryTokenUsage(state: SessionState): number {
 }
 
 export function resetOnCompaction(state: SessionState): void {
-    state.lowYield = null
     state.toolParameters.clear()
     state.prune.tools = new Map<string, number>()
     state.prune.messages = createPruneMessagesState()

@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { createHash } from "node:crypto"
 import type { Message } from "@opencode/ai/schema/messages"
 import { COMPRESS_INPUT_ARCHIVE_MARKER } from "../lib/compress/summary"
+import { shortenSummaryForView } from "../lib/compress/summary"
 
 const root = mkdtempSync(join(tmpdir(), "dcp-v2-elision-"))
 for (const name of ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "OPENCODE_CONFIG_DIR"]) {
@@ -82,7 +83,18 @@ for (const mode of ["range", "message"] as const)
                     },
                 },
                 agent: { get: async () => ({ data: { permissions: [] } }) },
-                model: { transform: async (callback: any) => callback({ list: () => [] }) },
+                model: {
+                    transform: async (callback: any) =>
+                        callback({
+                            list: () =>
+                                ["openai", "openai/chat", "anthropic"].map((name) => ({
+                                    providerID: `synthetic-${name}`,
+                                    id: "fixture",
+                                    limit: { context: 1_000_000 },
+                                    package: `@opencode/ai/providers/${name}`,
+                                })),
+                        }),
+                },
                 tool: {
                     transform: async (callback: any) =>
                         callback({
@@ -123,6 +135,14 @@ for (const mode of ["range", "message"] as const)
                         },
                     ],
                 },
+                {
+                    id: "next",
+                    type: "assistant",
+                    time: { created: 4 },
+                    agent: "build",
+                    model: session.model,
+                    content: [{ type: "text", text: "Next step" }],
+                },
                 entries[1],
             ]
             const originalGET = structuredClone(entries)
@@ -156,6 +176,7 @@ for (const mode of ["range", "message"] as const)
                         },
                     ],
                 },
+                { id: "next", role: "assistant", content: [{ type: "text", text: "Next step" }] },
                 { id: "latest", role: "user", content: [{ type: "text", text: "Continue" }] },
             ] as Message[]
             const event = {
@@ -175,21 +196,20 @@ for (const mode of ["range", "message"] as const)
             beforeHook.lastUpdated = "before-context-hook"
             writeFileSync(file, JSON.stringify(beforeHook))
             await hooks.context(event)
-            assert.notEqual(
-                JSON.parse(readFileSync(file, "utf8")).lastUpdated,
-                "before-context-hook",
+            // The latest assistant message no longer holds compress, so no nudge-reset save is due.
+            const call = (messages: Message[]) =>
+                messages
+                    .find((message) => message.id === "origin")!
+                    .content.find((part) => part.type === "tool-call") as any
+            assert.equal(
+                call(event.messages).input.content[0].summary,
+                shortenSummaryForView(summary),
             )
-            const outgoingCall = event.messages
-                .find((message) => message.id === "origin")!
-                .content.find((part) => part.type === "tool-call") as any
-            assert.equal(outgoingCall.input.content[0].summary, COMPRESS_INPUT_ARCHIVE_MARKER)
-            assert.ok(JSON.stringify(outgoingCall.input).length < JSON.stringify(input).length)
+            assert.ok(event.messages.some((message) => message.role === "tool"))
             assert.deepEqual(await ctx.session.context(), originalGET)
             assert.equal((native[1]!.content[1] as any).input.content[0].summary, summary)
-            assert.equal(
-                (event.messages.find((m) => m.id === "origin")!.content[0] as any).encrypted,
-                "signature",
-            )
+            assert.equal((native[1]!.content[0] as any).encrypted, "signature")
+            assert.ok(event.messages.some((message) => message.id === "next"))
             const stored = JSON.parse(readFileSync(file, "utf8"))
             const block = stored.prune.messages.blocksById["1"]
             assert.ok(block.summary.includes("Retain synthetic acceptance evidence."))
@@ -204,6 +224,26 @@ for (const mode of ["range", "message"] as const)
                 /NOT summary content/,
             )
             assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), stored)
+            // Providers and turn boundaries do not change the replayed call.
+            for (const providerID of [
+                "synthetic",
+                "synthetic-anthropic",
+                "synthetic-openai",
+                "synthetic-openai/chat",
+            ]) {
+                const current = {
+                    ...event,
+                    model: { id: "fixture", providerID },
+                    messages: structuredClone(native.slice(0, -1)),
+                }
+                await hooks.context(current)
+                assert.equal(
+                    call(current.messages).input.content[0].summary,
+                    shortenSummaryForView(summary),
+                    providerID,
+                )
+                assert.ok(current.messages.some((message: Message) => message.id === "next"))
+            }
             stop?.()
         },
     )

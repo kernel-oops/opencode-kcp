@@ -24,8 +24,11 @@ USER INTENT FIDELITY
 When a selected message contains user intent, preserve that intent with extra care. Do not change scope, constraints, priorities, acceptance criteria, or requested outcomes.
 Directly quote short material user instructions, approvals and stop or pause requests where exact meaning matters.
 
-Be LEAN: omit redundant facts, verbose tool output and superseded exploration without losing the state, evidence or safeguards needed for continuation.
+Be LEAN: omit redundant facts, verbose tool output and superseded exploration without losing the state, evidence or safeguards needed for continuation. Worker reports are the exception (below).
 If a message contains no significant technical decisions, code changes, or user requirements, produce a minimal one-line summary rather than a detailed one.
+
+WORKER REPORTS
+Subagent reports and \`subagent\` tool output are not preserved. For every report in a selected message, put what will be needed later into the summary: outcome or verdict, commit hashes, file and log paths, figures and open items. KCP adds one line per worker with its session ID; your summary is the only retained copy of the report.
 
 MESSAGE IDS
 You specify individual raw messages by ID using the injected IDs visible in the conversation:

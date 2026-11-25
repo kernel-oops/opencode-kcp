@@ -1,4 +1,4 @@
-import type { Message, ContentPart, ToolResultPart } from "@opencode/ai/schema/messages"
+import type { Message, ContentPart, ToolResultPart } from "@opencode/ai/effect"
 import type { Plugin } from "@opencode/plugin"
 import type { WithParts } from "../state"
 
@@ -117,8 +117,11 @@ export function project(native: Message[], entries: History, session: Session) {
                     ...base,
                     id: `${message.id}:${index}`,
                     type: "file",
-                    mime: part.mediaType,
-                    url: typeof part.data === "string" ? part.data : "",
+                    mime: part.media.mediaType,
+                    url:
+                        part.media.source.type === "url"
+                            ? part.media.source.url
+                            : (part.media.inline()?.dataUrl ?? ""),
                 }
             if (part.type === "tool-call") {
                 const result = results.get(part.id)
@@ -170,7 +173,7 @@ export function project(native: Message[], entries: History, session: Session) {
         originals.set(message.id, projected)
     }
 
-    function restore(): Message[] {
+    function restore(omit: ReadonlySet<Message> = new Set()): Message[] {
         const retained = new Set(messages.map((message) => message.info.id))
         const linked = new Set(links.values())
         const output: Message[] = []
@@ -188,6 +191,7 @@ export function project(native: Message[], entries: History, session: Session) {
             }
         }
         for (const message of native) {
+            if (omit.has(message)) continue
             const projected = message.id ? originals.get(message.id) : undefined
             if (projected) {
                 synthetic()

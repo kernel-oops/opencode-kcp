@@ -1,7 +1,12 @@
 import type { SessionState, ToolParameterEntry, WithParts } from "./types"
 import type { Logger } from "../logger"
 import { applyPendingCompressionDurations } from "../compress/timing"
-import { loadManualModeSetting, loadSessionState, saveSessionState } from "./persistence"
+import {
+    backupSessionState,
+    loadManualModeSetting,
+    loadSessionState,
+    saveSessionState,
+} from "./persistence"
 import {
     isSubAgentSession,
     findLastCompactionTimestamp,
@@ -25,6 +30,9 @@ export const checkSession = async (
 ): Promise<void> => {
     const lastUserMessage = getLastUserMessage(messages)
     if (!lastUserMessage) {
+        // A checkpoint can leave an assistant-only tail of the same session.
+        if (state.sessionId !== null && state.sessionId === messages[0]?.info.sessionID)
+            resetIfCompacted(state, logger, messages)
         return
     }
 
@@ -48,8 +56,16 @@ export const checkSession = async (
         }
     }
 
+    resetIfCompacted(state, logger, messages)
+    state.currentTurn = countTurns(state, messages)
+    await refreshManualMode(state, lastSessionId, logger, manualModeDefault)
+}
+
+function resetIfCompacted(state: SessionState, logger: Logger, messages: WithParts[]): void {
     const lastCompactionTimestamp = findLastCompactionTimestamp(messages)
     if (lastCompactionTimestamp > state.lastCompaction) {
+        if (state.prune.messages.blocksById.size > 0)
+            void backupSessionState(state, lastCompactionTimestamp, logger)
         state.lastCompaction = lastCompactionTimestamp
         resetOnCompaction(state)
         logger.info("Detected compaction - reset stale state", {
@@ -62,9 +78,6 @@ export const checkSession = async (
             })
         })
     }
-
-    state.currentTurn = countTurns(state, messages)
-    await refreshManualMode(state, lastSessionId, logger, manualModeDefault)
 }
 
 export function createSessionState(idFormat: IdFormat = "xml"): SessionState {
@@ -75,7 +88,6 @@ export function createSessionState(idFormat: IdFormat = "xml"): SessionState {
         manualMode: false,
         compressPermission: undefined,
         pendingManualTrigger: null,
-        lowYield: null,
         prune: {
             tools: new Map<string, number>(),
             messages: createPruneMessagesState(),
@@ -115,7 +127,6 @@ export function resetSessionState(state: SessionState): void {
     state.manualMode = false
     state.compressPermission = undefined
     state.pendingManualTrigger = null
-    state.lowYield = null
     state.prune = {
         tools: new Map<string, number>(),
         messages: createPruneMessagesState(),
@@ -140,6 +151,7 @@ export function resetSessionState(state: SessionState): void {
     state.lastCompaction = 0
     state.currentTurn = 0
     state.modelContextLimit = undefined
+    state.modelAutoCompactAt = undefined
     state.systemPromptTokens = undefined
 }
 
@@ -203,6 +215,9 @@ export async function ensureSessionInitialized(
         state.manualMode = persisted.manualMode ? "active" : false
     }
 
+    // checkSession then resets state saved before a later checkpoint, as it would in memory.
+    if (typeof persisted.lastCompaction === "number")
+        state.lastCompaction = persisted.lastCompaction
     state.prune.tools = loadPruneMap(persisted.prune.tools)
     state.prune.messages = pruneMessages
     state.nudges.contextLimitAnchors = new Set<string>(persisted.nudges.contextLimitAnchors || [])
@@ -213,6 +228,7 @@ export async function ensureSessionInitialized(
     state.nudges.iterationNudgeAnchors = new Set<string>(
         persisted.nudges.iterationNudgeAnchors || [],
     )
+    state.nudges.anchorStatus = new Map(Object.entries(persisted.nudges.anchorStatus || {}))
     state.stats = {
         pruneTokenCounter: persisted.stats?.pruneTokenCounter || 0,
         totalPruneTokens: persisted.stats?.totalPruneTokens || 0,

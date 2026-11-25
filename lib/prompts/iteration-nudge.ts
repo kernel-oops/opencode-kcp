@@ -1,5 +1,5 @@
 export const ITERATION_NUDGE = `<dcp-system-reminder>
-You've been iterating for a while after the last user message.
+Optional: you've been iterating for a while after the last user message. This is an efficiency hint, not a context-limit warning.
 
 If there is a closed portion that is unlikely to be referenced immediately (for example, finished research before implementation), use the compress tool on it now.
 </dcp-system-reminder>

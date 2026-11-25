@@ -26,7 +26,10 @@ USER INTENT FIDELITY
 When the compressed range includes user messages, preserve the user's intent with extra care. Do not change scope, constraints, priorities, acceptance criteria, or requested outcomes.
 Directly quote short material user instructions, approvals and stop or pause requests where exact meaning matters.
 
-Be LEAN: omit redundant facts, verbose tool output and superseded exploration without losing the state, evidence or safeguards needed for continuation.
+Be LEAN: omit redundant facts, verbose tool output and superseded exploration without losing the state, evidence or safeguards needed for continuation. Worker reports are the exception (below).
+
+WORKER REPORTS
+Subagent reports and \`subagent\` tool output are not preserved. For every report in the selected range, put what will be needed later into the summary: outcome or verdict, commit hashes, file and log paths, figures and open items; for a worker that reported more than once, give each round's outcome. KCP adds one line per worker with its session ID; your summary is the only retained copy of the report. Reports already inside an earlier compressed block stay with it; do not restate them.
 
 COMPRESSED BLOCK PLACEHOLDERS
 For ordinary ranges only, when the selected range includes previously compressed blocks, use this exact placeholder format when referencing one:

@@ -26,6 +26,7 @@ A section is genuinely closed and the raw conversation has served its purpose:
 
 DO NOT COMPRESS IF
 
+- Only a little is closed (under roughly 75k tokens) and no reminder has asked for compression: every compress call invalidates the prompt cache for the whole conversation, so batch closed work into one larger call
 - Raw context is still relevant and needed for edits or precise references
 - The target content is still actively in progress
 - You may need exact code, error messages, or file contents in the immediate next steps

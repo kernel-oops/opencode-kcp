@@ -1,7 +1,7 @@
 export const CONTEXT_LIMIT_NUDGE = `<dcp-system-reminder>
-CRITICAL WARNING: MAX CONTEXT LIMIT REACHED
+COMPRESS NOW: MAX COMPRESS THRESHOLD EXCEEDED
 
-You are at or beyond the configured max context threshold. This is an emergency context-recovery moment.
+Context is above the configured max compress threshold. That threshold is an efficiency setting, not the model's context limit: unless the status line says OpenCode is about to auto-compact, no fresh session is needed.
 
 Before further ordinary technical work, use the \`compress\` tool for safe context recovery NOW. Finish only a critical atomic step already in progress first.
 

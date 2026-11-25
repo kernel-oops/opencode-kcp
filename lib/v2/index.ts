@@ -4,6 +4,7 @@ import { tool } from "../tool"
 import { getConfig } from "../config"
 import { Logger } from "../logger"
 import { PromptStore } from "../prompts/store"
+import { autoCompactCeiling } from "../prompts/extensions/nudge"
 import { createCompressMessageTool, createCompressRangeTool } from "../compress"
 import { attachCompressionDuration } from "../compress/state"
 import { createCommandExecuteHandler, createSystemPromptHandler } from "../hooks"
@@ -12,8 +13,10 @@ import {
     ensureSessionInitialized,
     checkSession,
     saveSessionState,
+    loadSessionState,
     syncToolCache,
     type SessionState,
+    type WithParts,
 } from "../state"
 import { assignMessageRefs } from "../message-ids"
 import { applyPendingManualTrigger } from "../commands/manual"
@@ -28,20 +31,27 @@ import {
     syncCompressionBlocks,
 } from "../messages"
 import { countTokens } from "../token-utils"
+import { TokenCountError } from "../token-counter"
 import { matchesGlob } from "../protected-patterns"
 import { history, project } from "./messages"
+import { getLastUserMessage } from "../messages/query"
+import { supersededNotices, withoutRecent } from "./notices"
+import {
+    earlierAssistants,
+    isOpenAIPackage,
+    settledPackage,
+    withoutEarlierReasoning,
+} from "./reasoning"
 import { analyzeContextTokens } from "../commands/context"
 import { buildStatsReport } from "../commands/stats"
 import { rpc } from "./rpc"
-import { elideCommittedCompressSummaries } from "./compress-inputs"
+import { shortenCompressSummaries } from "./compress-inputs"
 import { classifyRewrite } from "../compress/range-utils"
-import {
-    DEFAULT_MINIMUM_REDUCTION_PERCENT,
-    takeLowYieldAdvisory,
-    validateMinimumReductionPercent,
-} from "../compress/low-yield"
-import { injectAnchoredNudge } from "../messages/inject/utils"
+import { validateMinimumReductionPercent } from "../compress/low-yield"
 import { rewriteBlocks, completeRewrite, type RewriteInput } from "../compress/rewrite"
+import { createFrameFilter, scrubResponse } from "./display"
+import { restoreChildReports } from "../compress/protected-child-evidence"
+import { loadPruneMessagesState } from "../state/utils"
 
 // Extension point for future model-invisible V2 reports. Never use synthetic()
 // here: its text would enter the model's context, unlike V1 ignored messages.
@@ -96,6 +106,25 @@ export async function setup(ctx: Plugin.Context) {
         return
     }
     const logger = new Logger(config.debug)
+    const frames = new Map<string, ReturnType<typeof createFrameFilter>>()
+    await ctx.session.hook("http.response", async (event) => {
+        const response = await scrubResponse(event.response)
+        if (response) event.response = response
+    })
+    await ctx.session.hook("experimental.ws.handshake", (event) => {
+        frames.set(`${event.sessionID}:${event.kind}`, createFrameFilter())
+    })
+    await ctx.session.hook("experimental.ws.receive", (event) => {
+        const key = `${event.sessionID}:${event.kind}`
+        const filter = frames.get(key) ?? createFrameFilter()
+        frames.set(key, filter)
+        const rewritten = filter(event.frame)
+        if (rewritten.length === 1) event.frame = rewritten[0]!
+    })
+    await ctx.session.hook("experimental.idle", (event) => {
+        for (const key of frames.keys())
+            if (key.startsWith(`${event.sessionID}:`)) frames.delete(key)
+    })
     const prompts = new PromptStore(
         logger,
         ctx.location.directory,
@@ -105,6 +134,7 @@ export async function setup(ctx: Plugin.Context) {
     const sessions = new Map<string, SessionState>()
     const queues = new Map<string, Promise<unknown>>()
     const limits = new Map<string, number>()
+    const ceilings = new Map<string, number | undefined>()
     const aliases: Record<string, string> = {
         task: "subagent",
         bash: "shell",
@@ -250,6 +280,7 @@ export async function setup(ctx: Plugin.Context) {
     if (hasModels)
         await ctx.model.transform((editor) => {
             limits.clear()
+            ceilings.clear()
             for (const model of editor.list()) {
                 if (
                     !model ||
@@ -267,25 +298,48 @@ export async function setup(ctx: Plugin.Context) {
                     continue
                 }
                 limits.set(`${model.providerID}/${model.id}`, model.limit.context)
+                ceilings.set(`${model.providerID}/${model.id}`, autoCompactCeiling(model.limit))
             }
         })
     else unavailable("model.transform; using configured absolute thresholds only")
+    // A busy or failed tokenizer degrades this turn's counts; it must never fail the model request.
+    async function counted<T>(sessionID: string, step: () => Promise<T>, fallback: T) {
+        try {
+            return await step()
+        } catch (error) {
+            if (!(error instanceof TokenCountError)) throw error
+            logger.warn("Token counting failed; continuing this turn without it", {
+                sessionID,
+                code: error.code,
+            })
+            return fallback
+        }
+    }
+
     for (const kind of ["context", "compaction"] as const)
         await ctx.session.hook(kind, (event) =>
             serial(event.sessionID, async () => {
-                const { state, entries, session, messages } = await load(
+                // Initialisation stages before committing, so a failed count leaves no state behind.
+                const loaded = await counted(
                     event.sessionID,
-                    event.agent,
+                    () => load(event.sessionID, event.agent),
+                    undefined,
                 )
+                if (!loaded) return
+                const { state, entries, session, messages } = loaded
                 if (state.isSubAgent && !config.experimental.allowSubAgents) {
                     delete event.tools.compress
                     return
                 }
                 if (state.compressPermission === "deny") delete event.tools.compress
-                if (kind === "compaction") state.lowYield = null
                 state.modelContextLimit = limits.get(`${event.model.providerID}/${event.model.id}`)
-                state.systemPromptTokens = await countTokens(
-                    event.system.map((part) => part.text).join("\n"),
+                state.modelAutoCompactAt = ceilings.get(
+                    `${event.model.providerID}/${event.model.id}`,
+                )
+                state.systemPromptTokens = await counted(
+                    event.sessionID,
+                    () => countTokens(event.system.map((part) => part.text).join("\n")),
+                    state.systemPromptTokens,
                 )
                 const view = project(event.messages, entries, {
                     ...session,
@@ -296,7 +350,11 @@ export async function setup(ctx: Plugin.Context) {
                 assignMessageRefs(state, view.messages)
                 // Compaction may select only a prefix; block origins can be in the retained tail.
                 syncCompressionBlocks(state, logger, messages)
-                await syncToolCache(state, config, logger, view.messages)
+                await counted(
+                    event.sessionID,
+                    () => syncToolCache(state, config, logger, view.messages),
+                    undefined,
+                )
                 buildToolIdList(state, view.messages)
                 const rendered = prune(state, logger, config, view.messages, view.summaryBase)
                 await injectExtendedSubAgentResults(
@@ -306,8 +364,54 @@ export async function setup(ctx: Plugin.Context) {
                     view.messages,
                     config.experimental.allowSubAgents,
                 )
-                const priorities = await buildPriorityMap(config, state, view.messages)
+                const priorities = await counted(
+                    event.sessionID,
+                    () => buildPriorityMap(config, state, view.messages),
+                    new Map(),
+                )
                 prompts.reload()
+                const covered = (id: string) =>
+                    !!state.prune.messages.byMessageId.get(id)?.activeBlockIds.length
+                const pkg = await settledPackage(ctx.model?.list?.bind(ctx.model), event.model)
+                const openai = isOpenAIPackage(pkg)
+                // Only the Responses route replays reasoning, and only signed parts: the lowerer
+                // drops a part without ciphertext (open-responses.ts lowerReasoning).
+                const responses =
+                    pkg === "@opencode/ai/providers/openai" ||
+                    pkg === "@opencode/ai/providers/openai/responses"
+                const signed = (part: { type: string; providerMetadata?: unknown }) => {
+                    const metadata = part.providerMetadata as
+                        | Record<string, { reasoningEncryptedContent?: unknown } | undefined>
+                        | undefined
+                    return [event.model.providerID, "openai"].some((key) => {
+                        const ciphertext = metadata?.[key]?.reasoningEncryptedContent
+                        return typeof ciphertext === "string" && ciphertext.length > 0
+                    })
+                }
+                // Reasoning this request still replays: same model, not dropped below.
+                // The view has no reasoning parts, so the native messages say which carry it.
+                let replayed: Set<string> | undefined
+                const carried = (message: WithParts) => {
+                    if (!responses || message.info.role !== "assistant") return 0
+                    if (message.info.providerID !== event.model.providerID) return 0
+                    if (message.info.modelID !== event.model.id) return 0
+                    if (!replayed) {
+                        const dropped = earlierAssistants(entries, covered)
+                        replayed = new Set(
+                            event.messages.flatMap((native) =>
+                                native.role === "assistant" &&
+                                native.id &&
+                                !dropped.has(native.id) &&
+                                native.content.some(
+                                    (part) => part.type === "reasoning" && signed(part),
+                                )
+                                    ? [native.id]
+                                    : [],
+                            ),
+                        )
+                    }
+                    return replayed.has(message.info.id) ? (message.info.tokens?.reasoning ?? 0) : 0
+                }
                 await injectCompressNudges(
                     state,
                     config,
@@ -316,27 +420,25 @@ export async function setup(ctx: Plugin.Context) {
                     prompts.getRuntimePrompts(),
                     priorities,
                     kind === "context",
+                    carried,
+                    // From native history: KCP's own summaries are user-role in the view.
+                    getLastUserMessage(messages)?.info.id,
                 )
                 injectMessageIds(state, config, view.messages, priorities)
-                if (kind === "context") {
-                    const advisory = takeLowYieldAdvisory(state, entries)
-                    const last = view.messages.at(-1)
-                    if (
-                        advisory &&
-                        last &&
-                        config.compress.mode === "range" &&
-                        state.compressPermission === "allow" &&
-                        !state.manualMode
-                    )
-                        injectAnchoredNudge(last, advisory)
-                }
                 applyPendingManualTrigger(state, view.messages, logger)
-                event.messages = elideCommittedCompressSummaries(
-                    view.restore(),
+                event.messages = withoutEarlierReasoning(
+                    shortenCompressSummaries(
+                        withoutRecent(
+                            view.restore(supersededNotices(event.messages, entries, covered)),
+                            event.messages,
+                            entries,
+                            covered,
+                        ),
+                        config,
+                    ),
                     entries,
-                    state,
-                    rendered,
-                    config,
+                    covered,
+                    openai,
                 )
                 const system = { system: event.system.map((part) => part.text) }
                 await createSystemPromptHandler(
@@ -450,7 +552,6 @@ export async function setup(ctx: Plugin.Context) {
                                 result,
                                 (input as unknown as RewriteInput).topic,
                             )
-                            state.lowYield = null
                             return { content }
                         }
                         const { state } = await load(context.sessionID, context.agent)
@@ -478,16 +579,6 @@ export async function setup(ctx: Plugin.Context) {
                             Date.now() - started,
                         )
                         await saveSessionState(state, logger)
-                        state.lowYield =
-                            config.compress.mode === "range"
-                                ? {
-                                      assistantID: context.messageID,
-                                      threshold:
-                                          (input as { minimumReductionPercent?: number })
-                                              .minimumReductionPercent ??
-                                          DEFAULT_MINIMUM_REDUCTION_PERCENT,
-                                  }
-                                : null
                         // Both shared compression executors return text; the V1 helper's
                         // public return type also permits unrelated attachment results.
                         return { content: content as string }
@@ -504,7 +595,6 @@ export async function setup(ctx: Plugin.Context) {
                     execute: async (invocation) => {
                         const prompt = await serial(invocation.sessionID, async () => {
                             const { state } = await load(invocation.sessionID)
-                            state.lowYield = null
                             const permission =
                                 state.compressPermission ?? config.compress.permission
                             if (
@@ -551,6 +641,19 @@ export async function setup(ctx: Plugin.Context) {
     if (hasRpc)
         await ctx.rpc.register(rpc, {
             status: async () => ({ enabled: config.commands.enabled && hasCommands && hasPrompt }),
+            protectedReport: ({ sessionID, blockID }) =>
+                serial(sessionID, async () => {
+                    if (!/^[A-Za-z0-9_-]+$/.test(sessionID))
+                        throw new Error("DCP: invalid session ID")
+                    const messages =
+                        sessions.get(sessionID)?.prune.messages ??
+                        (await loadPruneMessagesState(
+                            (await loadSessionState(sessionID, logger))?.prune.messages,
+                        ))
+                    const block = messages.blocksById.get(blockID)
+                    if (!block) throw new Error("DCP: protected report block not found")
+                    return { reports: restoreChildReports(block) }
+                }),
             snapshot: ({ sessionID }) =>
                 serial(sessionID, async () => {
                     const { state, messages } = await load(sessionID)
@@ -581,7 +684,9 @@ export async function setup(ctx: Plugin.Context) {
     else unavailable("rpc.register; DCP TUI controls are unavailable")
     logger.info("DCP V2 initialized")
     return () => {
+        frames.clear()
         sessions.clear()
         limits.clear()
+        ceilings.clear()
     }
 }

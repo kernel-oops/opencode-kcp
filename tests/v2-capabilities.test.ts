@@ -5,6 +5,7 @@ import { resolve, join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import type { SessionContext } from "@opencode/plugin/promise/session"
 import { formatMessageRef } from "../lib/message-ids"
+import { tokenCounter, TokenCountError } from "../lib/token-counter"
 
 type AgentGetOutput = Awaited<ReturnType<Plugin.Context["agent"]["get"]>>
 type SessionContextOutput = Awaited<ReturnType<Plugin.Context["session"]["context"]>>
@@ -191,7 +192,14 @@ test("ordinary range and message compression work without optional methods", asy
                 (f.ctx as any)[domain] = { register: true, transform: {} }
             ;(f.ctx.session as any).prompt = undefined
             const dispose = await f.start()
-            assert.equal(f.hooks.size, 2)
+            assert.deepEqual([...f.hooks.keys()].sort(), [
+                "compaction",
+                "context",
+                "experimental.idle",
+                "experimental.ws.handshake",
+                "experimental.ws.receive",
+                "http.response",
+            ])
             assert.equal(f.tools.length, 1)
             const event = f.event()
             await f.hooks.get("context")!(event)
@@ -264,6 +272,89 @@ test("ordinary range and message compression work without optional methods", asy
         })
 })
 
+test("a token counting failure degrades the turn but keeps committed compression", async () =>
+    warnings(async () => {
+        const f = fixture()
+        const dispose = await f.start()
+        await f.hooks.get("context")!(f.event())
+        const input = {
+            topic: "Fixture",
+            content: [
+                {
+                    startId: formatMessageRef(1, "compact"),
+                    endId: formatMessageRef(2, "compact"),
+                    summary: "Fixture investigated.",
+                },
+            ],
+        }
+        const result = await f.execute(input)
+        assert.match(result.content, /Compressed/)
+        f.entries.push({
+            id: "msg_compress",
+            type: "assistant",
+            time: { created: 4, completed: 5 },
+            agent: "build",
+            model,
+            content: [
+                {
+                    type: "tool",
+                    id: "call_compress",
+                    name: "compress",
+                    time: { created: 4, ran: 4, completed: 5 },
+                    state: {
+                        status: "completed",
+                        input,
+                        content: [{ type: "text", text: result.content }],
+                    },
+                },
+            ],
+        })
+        const turn = () => {
+            const event = f.event()
+            event.system = [{ type: "text", text: "System prompt" }] as SessionContext["system"]
+            event.messages.push(
+                {
+                    id: "msg_compress",
+                    role: "assistant",
+                    content: [{ type: "tool-call", id: "call_compress", name: "compress", input }],
+                },
+                {
+                    role: "tool",
+                    content: [
+                        {
+                            type: "tool-result",
+                            id: "call_compress",
+                            name: "compress",
+                            result: { type: "text", value: result.content },
+                        },
+                    ],
+                },
+            )
+            return event
+        }
+        const count = tokenCounter.count
+        let failures = 0
+        tokenCounter.count = async () => {
+            failures++
+            throw new TokenCountError("queue_timeout")
+        }
+        try {
+            for (const kind of ["context", "compaction"]) {
+                const event = turn()
+                await f.hooks.get(kind)!(event)
+                assert.match(JSON.stringify(event.messages), /Fixture investigated/)
+                assert.doesNotMatch(JSON.stringify(event.messages), /Detailed investigation/)
+            }
+            assert.ok(failures > 0, "the hook did attempt to count")
+        } finally {
+            tokenCounter.count = count
+        }
+        const recovered = turn()
+        await f.hooks.get("context")!(recovered)
+        assert.doesNotMatch(JSON.stringify(recovered.messages), /Detailed investigation/)
+        dispose?.()
+    }))
+
 test("real registration failures propagate, not unsupported diagnostics", async () => {
     for (const domain of ["rpc", "command", "model"] as const)
         await warnings(async (messages) => {
@@ -335,9 +426,13 @@ test("invalid metadata warns once, and unknown context does not invent a budget"
         await absolute.start()
         const configured = absolute.event()
         await absolute.hooks.get("context")!(configured)
-        assert.deepEqual(
-            configured.messages,
-            known.messages,
+        // The status line differs only in the reported model limit, which is unknown here.
+        const withoutStatus = (messages: unknown) =>
+            JSON.stringify(messages).replace(/Context status at this reminder:[^\\]*/g, "")
+        assert.match(JSON.stringify(configured.messages), /model context limit unknown/)
+        assert.equal(
+            withoutStatus(configured.messages),
+            withoutStatus(known.messages),
             "absolute thresholds work without model metadata",
         )
     }))

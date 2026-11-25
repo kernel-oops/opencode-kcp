@@ -3,6 +3,7 @@ import type { PluginConfig } from "../../config"
 import {
     appendGuidanceToDcpTag,
     buildCompressedBlockGuidance,
+    withContextStatus,
     renderMessagePriorityGuidance,
 } from "../../prompts/extensions/nudge"
 import type { RuntimePrompts } from "../../prompts/store"
@@ -163,6 +164,11 @@ export function isContextOverLimits(
     return {
         overMaxLimit,
         overMinLimit,
+        currentTokens,
+        maxContextLimit,
+        minContextLimit,
+        modelContextLimit: state.modelContextLimit,
+        autoCompactAt: state.modelAutoCompactAt,
     }
 }
 
@@ -272,6 +278,8 @@ function collectAnchoredMessages(
     return anchoredMessages
 }
 
+export const STRETCHES_HEAD = "\nLargest uncovered stretches: "
+
 function collectTurnNudgeAnchors(
     state: SessionState,
     config: PluginConfig,
@@ -282,6 +290,14 @@ function collectTurnNudgeAnchors(
 
     for (const message of messages) {
         if (!state.nudges.turnNudgeAnchors.has(message.info.id)) continue
+        // A restart re-derives turn anchors from history; one sharing a context or iteration
+        // anchor's frozen stretch list would print that list a second time.
+        if (
+            state.nudges.anchorStatus?.get(message.info.id)?.includes(STRETCHES_HEAD) &&
+            (state.nudges.contextLimitAnchors.has(message.info.id) ||
+                state.nudges.iterationNudgeAnchors.has(message.info.id))
+        )
+            continue
 
         if (message.info.role === targetRole) {
             turnNudgeAnchors.add(message.info.id)
@@ -296,6 +312,7 @@ function applyRangeModeAnchoredNudge(
     messages: WithParts[],
     baseNudgeText: string,
     compressedBlockGuidance: string,
+    anchorStatus?: Map<string, string>,
 ): void {
     const nudgeText = appendGuidanceToDcpTag(baseNudgeText, compressedBlockGuidance)
     if (!nudgeText.trim()) {
@@ -303,7 +320,10 @@ function applyRangeModeAnchoredNudge(
     }
 
     for (const { message } of collectAnchoredMessages(anchorMessageIds, messages)) {
-        injectAnchoredNudge(message, nudgeText)
+        injectAnchoredNudge(
+            message,
+            withContextStatus(nudgeText, anchorStatus?.get(message.info.id)),
+        )
     }
 }
 
@@ -312,6 +332,7 @@ function applyMessageModeAnchoredNudge(
     messages: WithParts[],
     baseNudgeText: string,
     compressionPriorities?: CompressionPriorityMap,
+    anchorStatus?: Map<string, string>,
 ): void {
     for (const { message, index } of collectAnchoredMessages(anchorMessageIds, messages)) {
         const priorityGuidance = buildMessagePriorityGuidance(
@@ -321,7 +342,10 @@ function applyMessageModeAnchoredNudge(
             MESSAGE_MODE_NUDGE_PRIORITY,
         )
         const nudgeText = appendGuidanceToDcpTag(baseNudgeText, priorityGuidance)
-        injectAnchoredNudge(message, nudgeText)
+        injectAnchoredNudge(
+            message,
+            withContextStatus(nudgeText, anchorStatus?.get(message.info.id)),
+        )
     }
 }
 
@@ -340,18 +364,21 @@ export function applyAnchoredNudges(
             messages,
             prompts.contextLimitNudge,
             compressionPriorities,
+            state.nudges.anchorStatus,
         )
         applyMessageModeAnchoredNudge(
             turnNudgeAnchors,
             messages,
             prompts.turnNudge,
             compressionPriorities,
+            state.nudges.anchorStatus,
         )
         applyMessageModeAnchoredNudge(
             state.nudges.iterationNudgeAnchors,
             messages,
             prompts.iterationNudge,
             compressionPriorities,
+            state.nudges.anchorStatus,
         )
         return
     }
@@ -362,17 +389,20 @@ export function applyAnchoredNudges(
         messages,
         prompts.contextLimitNudge,
         compressedBlockGuidance,
+        state.nudges.anchorStatus,
     )
     applyRangeModeAnchoredNudge(
         turnNudgeAnchors,
         messages,
         prompts.turnNudge,
         compressedBlockGuidance,
+        state.nudges.anchorStatus,
     )
     applyRangeModeAnchoredNudge(
         state.nudges.iterationNudgeAnchors,
         messages,
         prompts.iterationNudge,
         compressedBlockGuidance,
+        state.nudges.anchorStatus,
     )
 }

@@ -1,14 +1,13 @@
-import type { SessionState, WithParts } from "../state"
+import type { SessionState } from "../state"
 import { isIgnoredUserMessage } from "../messages/query"
 import { isToolProtected } from "../protected-patterns"
 import {
-    buildSubagentResultText,
     getSubAgentId,
-    mergeSubagentResult,
+    isBackgroundSubagentStub,
+    subagentReportOf,
 } from "../subagents/subagent-results"
-import { fetchSessionMessages } from "./search"
+import { summaryHash } from "./summary"
 import type { SearchContext, SelectionResolution } from "./types"
-import { observeProtectedChild, type ChildEvidenceCollector } from "./protected-child-evidence"
 
 export function appendProtectedUserMessages(
     summary: string,
@@ -36,6 +35,8 @@ export function appendProtectedUserMessages(
         if (!message) continue
         if (message.info.role !== "user") continue
         if (isIgnoredUserMessage(message)) continue
+        // Subagent reports become worker lines (see appendProtectedTools).
+        if (subagentReportOf(message)) continue
 
         const parts = Array.isArray(message.parts) ? message.parts : []
         for (const part of parts) {
@@ -114,113 +115,114 @@ export function extractProtectedPromptInfo(text: string): string[] {
     return protectedTexts
 }
 
-export async function appendProtectedTools(
-    client: any,
+/**
+ * Appends protected tool output (verbatim) and one recall line per worker. Subagent
+ * reports and `subagent` output are never attached: the summary must carry their substance.
+ */
+export function appendProtectedTools(
     state: SessionState,
-    allowSubAgents: boolean,
     summary: string,
-    selection: SelectionResolution,
+    selection: Pick<SelectionResolution, "messageIds">,
     searchContext: SearchContext,
     protectedTools: string[],
     protectedFilePatterns: string[] = [],
-    evidence?: ChildEvidenceCollector,
-): Promise<string> {
-    const protectedOutputs: string[] = []
+    includeCompressed = false,
+): string {
+    const protectedOutputs: ProtectedOutput[] = []
+    const workers = new Map<string, { state: string; description: string }>()
+    const noteWorker = (id: string, state: string, description: unknown) => {
+        const text = typeof description === "string" ? description.replace(/\s+/g, " ").trim() : ""
+        const previous = workers.get(id)?.description ?? ""
+        workers.delete(id) // re-insert: list workers in order of their latest event
+        workers.set(id, { state, description: text || previous })
+    }
 
     for (const messageId of selection.messageIds) {
         const existingCompressionEntry = state.prune.messages.byMessageId.get(messageId)
-        if (existingCompressionEntry && existingCompressionEntry.activeBlockIds.length > 0) {
+        if (
+            !includeCompressed &&
+            existingCompressionEntry &&
+            existingCompressionEntry.activeBlockIds.length > 0
+        ) {
             continue
         }
 
         const message = searchContext.rawMessagesById.get(messageId)
         if (!message) continue
+        const report = subagentReportOf(message)
+        if (report) noteWorker(report.childId, report.state, report.description)
 
         const parts = Array.isArray(message.parts) ? message.parts : []
         for (const part of parts) {
-            if (part.type === "tool" && part.callID) {
-                if (
-                    isToolProtected(
-                        part.tool,
-                        part.state.input,
-                        protectedTools,
-                        protectedFilePatterns,
-                        "metadata" in part.state ? part.state.metadata : undefined,
+            if (part.type !== "tool" || !part.callID) continue
+            if (part.tool === "task" || part.tool === "subagent") {
+                const childId = getSubAgentId(part)
+                if (childId)
+                    noteWorker(
+                        childId,
+                        isBackgroundSubagentStub(part) ? "launched" : part.state.status,
+                        (part.state.input as { description?: unknown } | undefined)?.description,
                     )
-                ) {
-                    const title = `Tool: ${part.tool}`
-                    let output = ""
-
-                    if (part.state?.status === "completed" && part.state?.output) {
-                        output =
-                            typeof part.state.output === "string"
-                                ? part.state.output
-                                : JSON.stringify(part.state.output)
-                    }
-
-                    if (
-                        allowSubAgents &&
-                        (part.tool === "task" || part.tool === "subagent") &&
-                        part.state?.status === "completed" &&
-                        typeof part.state?.output === "string"
-                    ) {
-                        const cachedSubAgentResult = state.subAgentResultCache.get(part.callID)
-
-                        if (cachedSubAgentResult !== undefined) {
-                            if (cachedSubAgentResult) {
-                                output = mergeSubagentResult(
-                                    part.state.output,
-                                    cachedSubAgentResult,
-                                )
-                            }
-                        } else {
-                            const subAgentSessionId = getSubAgentId(part)
-                            if (subAgentSessionId) {
-                                let subAgentResultText = ""
-                                let subAgentMessagesForEvidence: WithParts[] = []
-                                try {
-                                    const subAgentMessages = await fetchSessionMessages(
-                                        client,
-                                        subAgentSessionId,
-                                    )
-                                    subAgentResultText = buildSubagentResultText(subAgentMessages)
-                                    subAgentMessagesForEvidence = subAgentMessages
-                                } catch {
-                                    subAgentResultText = ""
-                                }
-
-                                if (subAgentResultText) {
-                                    state.subAgentResultCache.set(part.callID, subAgentResultText)
-                                    output = mergeSubagentResult(
-                                        part.state.output,
-                                        subAgentResultText,
-                                    )
-                                    observeProtectedChild(
-                                        evidence,
-                                        messageId,
-                                        part,
-                                        subAgentSessionId,
-                                        subAgentMessagesForEvidence,
-                                        subAgentResultText,
-                                        output,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (output) {
-                        protectedOutputs.push(`\n### ${title}\n${output}`)
-                    }
-                }
+                continue
             }
+            if (
+                part.state?.status === "completed" &&
+                part.state?.output &&
+                isToolProtected(
+                    part.tool,
+                    part.state.input,
+                    protectedTools,
+                    protectedFilePatterns,
+                    "metadata" in part.state ? part.state.metadata : undefined,
+                )
+            )
+                protectedOutputs.push({
+                    tool: part.tool,
+                    output:
+                        typeof part.state.output === "string"
+                            ? part.state.output
+                            : JSON.stringify(part.state.output),
+                })
         }
     }
 
-    if (protectedOutputs.length === 0) {
-        return summary
-    }
+    const withTools = summary + renderProtectedTools(summary, protectedOutputs)
+    return withTools + renderWorkerLines(withTools, workers)
+}
 
-    const heading = "\n\nThe following protected tools were used in this conversation as well:"
-    return summary + heading + protectedOutputs.join("")
+export interface ProtectedOutput {
+    tool: string
+    output: string
+}
+
+/** Renders each distinct protected output once, keeping the latest copy in order. An exact
+ * entry already present in `existing` (for example inside a nested block) is not repeated. */
+export function renderProtectedTools(existing: string, outputs: ProtectedOutput[]): string {
+    const keyOf = ({ tool, output }: ProtectedOutput) => JSON.stringify([tool, summaryHash(output)])
+    const last = new Map(outputs.map((entry, index) => [keyOf(entry), index]))
+    const entries = outputs
+        .filter((entry, index) => last.get(keyOf(entry)) === index)
+        .map(({ tool, output }) => `\n### Tool: ${tool}\n${output}`)
+        .filter((entry) => !existing.includes(entry))
+    if (entries.length === 0) return ""
+    return (
+        "\n\nThe following protected tools were used in this conversation as well:" +
+        entries.join("")
+    )
+}
+
+/** One line per worker (latest state wins), skipping lines already in `existing`. */
+export function renderWorkerLines(
+    existing: string,
+    workers: Map<string, { state: string; description: string }>,
+): string {
+    const lines = [...workers]
+        .map(([id, { state, description }]) => `- ${id} | ${state} | ${description}`)
+        .filter((line) => !existing.includes(line))
+    if (lines.length === 0) return ""
+    return (
+        "\n\n### Worker sessions\nReports are not kept here; the summary above is their retained record. " +
+        "Use a session ID to continue that worker or to find it with recall.\n" +
+        lines.join("\n")
+    )
 }

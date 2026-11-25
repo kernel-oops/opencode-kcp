@@ -153,40 +153,6 @@ test("ordinary expansion leaves receipts unchanged when no usable final was fetc
     }
 })
 
-test("protected compression includes the complete final through fetched and cached paths", async () => {
-    for (const tool of ["task", "subagent"]) {
-        for (const text of [finalText, ...delimiterFinals]) {
-            for (const cached of [false, true]) {
-                const state = createSessionState()
-                const client = childClient(text)
-                const messages = parentMessages(tool, receipts[1])
-                if (cached) state.subAgentResultCache.set("example_call", text)
-                const context = buildSearchContext(state, messages)
-                const boundary = {
-                    kind: "message" as const,
-                    rawIndex: 0,
-                    messageId: "parent_message",
-                }
-                const selection = await resolveSelection(context, boundary, boundary)
-                const summary = await appendProtectedTools(
-                    client,
-                    state,
-                    true,
-                    "Summary",
-                    selection,
-                    context,
-                    [tool],
-                )
-                assert.equal(
-                    summary,
-                    `Summary\n\nThe following protected tools were used in this conversation as well:\n### Tool: ${tool}\n${appended(receipts[1], text)}`,
-                )
-                assert.deepEqual(client.requests, cached ? [] : ["ses_example"])
-            }
-        }
-    }
-})
-
 const delimiterFinals = [
     "Completed the check.\nThe literal closing tag is `</task_result>`.\nFinal trailing sentence.",
     "Completed the check.\nThe literal closing tag is `</subagent>`.\nFinal trailing sentence.",
@@ -251,18 +217,12 @@ test("tag and frame prose survives ordinary and protected fetched/cached expansi
             const selection = await resolveSelection(context, boundary, boundary)
             for (const cached of [true, false]) {
                 if (!cached) state.subAgentResultCache.clear()
-                const summary = await appendProtectedTools(
-                    client,
-                    state,
-                    true,
-                    "Summary",
-                    selection,
-                    context,
-                    [tool],
-                )
+                const summary = await appendProtectedTools(state, "Summary", selection, context, [
+                    tool,
+                ])
                 assert.equal(
                     summary,
-                    `Summary\n\nThe following protected tools were used in this conversation as well:\n### Tool: ${tool}\n${expected}`,
+                    `Summary\n\n### Worker sessions\nReports are not kept here; the summary above is their retained record. Use a session ID to continue that worker or to find it with recall.\n- ses_example | completed | `,
                 )
             }
             await injectExtendedSubAgentResults(client, state, new Logger(false), messages, true)
@@ -272,9 +232,7 @@ test("tag and frame prose survives ordinary and protected fetched/cached expansi
             state.subAgentResultCache.set("example_call", "Updated complete final.")
             const updatedExpected = appended(receipts[0], "Updated complete final.")
             const updatedSummary = await appendProtectedTools(
-                client,
                 state,
-                true,
                 "Summary",
                 selection,
                 context,
@@ -282,7 +240,7 @@ test("tag and frame prose survives ordinary and protected fetched/cached expansi
             )
             assert.equal(
                 updatedSummary,
-                `Summary\n\nThe following protected tools were used in this conversation as well:\n### Tool: ${tool}\n${updatedExpected}`,
+                `Summary\n\n### Worker sessions\nReports are not kept here; the summary above is their retained record. Use a session ID to continue that worker or to find it with recall.\n- ses_example | completed | `,
             )
             await injectExtendedSubAgentResults(client, state, new Logger(false), messages, true)
             assert.equal((messages[0].parts[0] as any).state.output, updatedExpected)
@@ -416,14 +374,12 @@ test("ordinary frames use sanitised receipt/body lengths while protected results
             const context = buildSearchContext(state, messages)
             const boundary = { kind: "message" as const, rawIndex: 0, messageId: "parent_message" }
             const selection = await resolveSelection(context, boundary, boundary)
-            const summaryPrefix = `Summary\n\nThe following protected tools were used in this conversation as well:\n### Tool: ${tool}\n`
+
             for (const cached of [true, false]) {
                 if (!cached) state.subAgentResultCache.clear()
                 assert.equal(
-                    await appendProtectedTools(client, state, true, "Summary", selection, context, [
-                        tool,
-                    ]),
-                    summaryPrefix + appended(cleanReceipt, text),
+                    await appendProtectedTools(state, "Summary", selection, context, [tool]),
+                    `Summary\n\n### Worker sessions\nReports are not kept here; the summary above is their retained record. Use a session ID to continue that worker or to find it with recall.\n- ses_example | completed | `,
                 )
                 assert.equal(
                     part.state.output,
@@ -431,16 +387,14 @@ test("ordinary frames use sanitised receipt/body lengths while protected results
                     "protected expansion does not mutate the ordinary receipt",
                 )
             }
-            assert.deepEqual(client.requests, ["ses_example", "ses_example"])
+            assert.deepEqual(client.requests, ["ses_example"])
 
             const updated = `Updated ${embedded}.\n<!-- dcp-subagent-result:v1 0 1 2 -->`
             const cleanUpdated = stripHallucinationsFromString(updated, format)
             state.subAgentResultCache.set("example_call", updated)
             assert.equal(
-                await appendProtectedTools(client, state, true, "Summary", selection, context, [
-                    tool,
-                ]),
-                summaryPrefix + appended(cleanReceipt, updated),
+                await appendProtectedTools(state, "Summary", selection, context, [tool]),
+                `Summary\n\n### Worker sessions\nReports are not kept here; the summary above is their retained record. Use a session ID to continue that worker or to find it with recall.\n- ses_example | completed | `,
             )
             await injectExtendedSubAgentResults(client, state, new Logger(false), messages, true)
             assert.equal(part.state.output, appended(cleanReceipt, cleanUpdated))
@@ -462,8 +416,8 @@ test("ordinary frames use sanitised receipt/body lengths while protected results
             )
             assert.equal(part.state.output, freshExpected)
             assert.equal(
-                await appendProtectedTools({}, state, true, "Summary", selection, context, [tool]),
-                summaryPrefix + appended(cleanReceipt, freshText),
+                await appendProtectedTools(state, "Summary", selection, context, [tool]),
+                `Summary\n\n### Worker sessions\nReports are not kept here; the summary above is their retained record. Use a session ID to continue that worker or to find it with recall.\n- ses_example | completed | `,
             )
             assert.equal(part.state.output, freshExpected)
             // A meaningful raw final can become empty after ID cleanup. It must
@@ -537,16 +491,8 @@ test("unfinished synthetic tag examples cannot invalidate generated frames durin
                     }
                     const selection = await resolveSelection(context, boundary, boundary)
                     assert.equal(
-                        await appendProtectedTools(
-                            client,
-                            state,
-                            true,
-                            "Summary",
-                            selection,
-                            context,
-                            [tool],
-                        ),
-                        `Summary\n\nThe following protected tools were used in this conversation as well:\n### Tool: ${tool}\n${expected}`,
+                        await appendProtectedTools(state, "Summary", selection, context, [tool]),
+                        `Summary\n\n### Worker sessions\nReports are not kept here; the summary above is their retained record. Use a session ID to continue that worker or to find it with recall.\n- ses_example | completed | `,
                     )
                     state.subAgentResultCache.set("example_call", "Updated final.")
                     await injectExtendedSubAgentResults(
@@ -635,20 +581,14 @@ test("nested synthetic artifacts remain refreshable through segment-wise cleanup
                         messageId: "parent_message",
                     }
                     const selection = await resolveSelection(context, boundary, boundary)
-                    const summaryPrefix = `Summary\n\nThe following protected tools were used in this conversation as well:\n### Tool: ${tool}\n`
+
                     for (const cached of [true, false]) {
                         if (!cached) state.subAgentResultCache.clear()
                         assert.equal(
-                            await appendProtectedTools(
-                                client,
-                                state,
-                                true,
-                                "Summary",
-                                selection,
-                                context,
-                                [tool],
-                            ),
-                            summaryPrefix + expectedFrameWithRawBody(expected, text),
+                            await appendProtectedTools(state, "Summary", selection, context, [
+                                tool,
+                            ]),
+                            `Summary\n\n### Worker sessions\nReports are not kept here; the summary above is their retained record. Use a session ID to continue that worker or to find it with recall.\n- ses_example | completed | `,
                         )
                         assert.equal(part.state.output, expected)
                     }

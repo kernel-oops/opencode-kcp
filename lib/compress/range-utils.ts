@@ -1,6 +1,6 @@
 import type { CompressionBlock, SessionState } from "../state"
 import { validateMinimumReductionPercent } from "./low-yield"
-import { validateSummaryContent } from "./summary"
+import { MISSING_SUMMARY_MESSAGE, missingIdMessage, validateSummaryContent } from "./summary"
 import { resolveAnchorMessageId, resolveBoundaryIds, resolveSelection } from "./search"
 import type { IdFormat } from "../message-ids"
 import type {
@@ -50,15 +50,15 @@ export function validateArgs(args: CompressRangeToolArgs): void {
         const prefix = `content[${index}]`
 
         if (typeof entry?.startId !== "string" || entry.startId.trim().length === 0) {
-            throw new Error(`${prefix}.startId is required and must be a non-empty string`)
+            throw new Error(`${prefix}.${missingIdMessage("startId")}`)
         }
 
         if (typeof entry?.endId !== "string" || entry.endId.trim().length === 0) {
-            throw new Error(`${prefix}.endId is required and must be a non-empty string`)
+            throw new Error(`${prefix}.${missingIdMessage("endId")}`)
         }
 
         if (typeof entry?.summary !== "string" || entry.summary.trim().length === 0) {
-            throw new Error(`${prefix}.summary is required and must be a non-empty string`)
+            throw new Error(`${prefix}.${MISSING_SUMMARY_MESSAGE}`)
         }
         validateSummaryContent(entry.summary, prefix)
     }

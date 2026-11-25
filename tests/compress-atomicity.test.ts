@@ -181,7 +181,7 @@ function snapshot(state: any) {
 }
 
 for (const mode of ["range", "message"] as const) {
-    test(`${mode} ordinary proof-context execution captures child bytes before count/apply`, async () => {
+    test(`${mode} ordinary proof-context counts worker lines before apply without capturing child bytes`, async () => {
         const { state, ctx, toolContext } = harness(mode)
         ctx.nativeInputProof = true
         ctx.config.compress.protectedTools = ["task"]
@@ -228,12 +228,11 @@ for (const mode of ["range", "message"] as const) {
         counted = []
         await compress.execute({ topic: "Synthetic", content } as any, toolContext)
         const block = state.prune.messages.blocksById.get(1)!
-        assert.equal(childReads, 1)
-        assert.equal(block.protectedChildEvidence!.complete, true)
-        assert.equal(block.protectedChildEvidence!.entries[0].capturedBlockId, 1)
-        assert.ok(block.protectedChildEvidence!.entries[0].payload.includes(selected))
-        assert.ok(block.summary.includes("Original raw launch receipt"))
-        assert.ok(block.summary.includes(block.protectedChildEvidence!.entries[0].payload))
+        assert.equal(childReads, 0)
+        assert.ok(!block.protectedChildEvidence?.entries.length)
+        assert.ok(block.summary.includes("- synthetic-child | completed |"))
+        assert.ok(!block.summary.includes("Original raw launch receipt"))
+        assert.ok(!block.summary.includes(selected))
         assert.equal(block.summaryTokens, block.summary.length)
         assert.equal(counted.filter((text) => text === block.summary).length, 1)
         assert.equal(state.prune.messages.savedBlockSnapshots!.get(1), JSON.stringify(block))
@@ -431,7 +430,7 @@ function usageMessages(sessionID: string, high = false) {
                 messageID: `msg-${n}`,
                 sessionID,
                 type: "text",
-                text: high && n === 1 ? "GATE" : `message ${n}`,
+                text: high && n === 1 ? "GATE".padEnd(300_000, ".") : `message ${n}`,
             },
         ],
     })) as any[]
@@ -482,10 +481,7 @@ test("another session's system hook cannot change a counting turn's model contex
         return output.messages.flatMap((m) => m.parts.map((p: any) => p.text))
     }
     const alone = await turn(false)
-    assert.ok(
-        JSON.stringify(alone).length > 1000,
-        "A's 90% usage of 100k must produce its firm nudge",
-    )
+    assert.match(JSON.stringify(alone), /MAX COMPRESS THRESHOLD EXCEEDED/)
     assert.deepEqual(await turn(true), alone)
 })
 

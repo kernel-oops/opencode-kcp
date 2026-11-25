@@ -1,6 +1,11 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { COMPRESS_INPUT_ARCHIVE_MARKER, validateSummaryContent } from "../lib/compress/summary"
+import {
+    COMPRESS_INPUT_ARCHIVE_MARKER,
+    shortenSummaryForView,
+    validateSummaryContent,
+} from "../lib/compress/summary"
+import { tool as pluginTool } from "../lib/tool"
 import { validateArgs as rangeArgs } from "../lib/compress/range-utils"
 import { validateArgs as messageArgs } from "../lib/compress/message-utils"
 import { createCompressRangeTool } from "../lib/compress/range"
@@ -121,4 +126,85 @@ test("prompt cues exist in runtime strings without assuming rendered template vi
             assert.ok(prompt.includes("NOT original submitted arguments or summary content"))
             assert.ok(prompt.includes("or stop"))
         }
+})
+
+test("a copied shortened-view summary is rejected with an own-words instruction", () => {
+    const copied = shortenSummaryForView("Earlier decision and evidence. ".repeat(20))
+    for (const summary of [copied, `${copied}\n`, "My own words … [shortened in this view]"]) {
+        assert.throws(
+            () => validateSummaryContent(summary, "content[0]"),
+            /content\[0\]\.summary ends with "\[shortened in this view\]".*Write your own complete summary/,
+        )
+        assert.throws(
+            () =>
+                rangeArgs({
+                    topic: "Decision",
+                    content: [{ startId: "m0001", endId: "m0001", summary }],
+                }),
+            /own words/,
+        )
+        assert.throws(
+            () =>
+                messageArgs({
+                    topic: "Decision",
+                    content: [{ messageId: "m0001", topic: "Decision", summary }],
+                }),
+            /own words/,
+        )
+    }
+    assert.doesNotThrow(() =>
+        validateSummaryContent(`Quoting ${copied} mid-prose, then my own summary.`, "content[0]"),
+    )
+})
+
+test("missing or empty summary and IDs give actionable messages, in the schema and in validation", () => {
+    const ctx: any = {
+        state: createSessionState(),
+        logger: new Logger(false),
+        config: {},
+        client: {},
+        prompts: {
+            reload() {},
+            getRuntimePrompts: () => ({ compressRange: "range", compressMessage: "message" }),
+        },
+    }
+    const issues = (tool: any, input: unknown) =>
+        pluginTool.schema
+            .object(tool.args)
+            .safeParse(input)
+            .error!.issues.map((issue: any) => `${issue.path.join(".")}: ${issue.message}`)
+            .join("\n")
+    const range = issues(createCompressRangeTool(ctx), { topic: "T", content: [{}] })
+    assert.match(range, /content\.0\.summary: summary is required: write your own complete summary/)
+    assert.match(range, /content\.0\.startId: startId is required: copy an injected ID/)
+    assert.match(range, /content\.0\.endId: endId is required/)
+    const message = issues(createCompressMessageTool(ctx), {
+        topic: "T",
+        content: [{ topic: "T" }],
+    })
+    assert.match(message, /summary: summary is required: write your own complete summary/)
+    assert.match(message, /messageId: messageId is required/)
+    assert.throws(
+        () => rangeArgs({ topic: "T", content: [{ startId: " ", endId: "m0001", summary: "S" }] }),
+        /content\[0\]\.startId is required: copy an injected ID/,
+    )
+    assert.throws(
+        () => rangeArgs({ topic: "T", content: [{ startId: "m0001", endId: "", summary: "S" }] }),
+        /content\[0\]\.endId is required/,
+    )
+    for (const summary of ["", " \n"]) {
+        assert.throws(
+            () =>
+                rangeArgs({ topic: "T", content: [{ startId: "m0001", endId: "m0001", summary }] }),
+            /content\[0\]\.summary is required: write your own complete summary/,
+        )
+        assert.throws(
+            () =>
+                messageArgs({
+                    topic: "T",
+                    content: [{ messageId: "m0001", topic: "T", summary }],
+                }),
+            /content\[0\]\.summary is required: write your own complete summary/,
+        )
+    }
 })

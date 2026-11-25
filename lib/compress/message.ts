@@ -1,4 +1,5 @@
 import { tool } from "../tool"
+import { MISSING_SUMMARY_MESSAGE, missingIdMessage } from "./summary"
 import { minimumReductionPercentSchema } from "./low-yield"
 import type { ToolContext } from "./types"
 import { countTokens } from "../token-utils"
@@ -22,7 +23,7 @@ import {
     wrapCompressedSummary,
 } from "./state"
 import type { CompressMessageToolArgs } from "./types"
-import { assembleChildEvidence, type ChildEvidenceCollector } from "./protected-child-evidence"
+import { assembleChildEvidence } from "./protected-child-evidence"
 
 function buildSchema(format: IdFormat) {
     return {
@@ -37,7 +38,9 @@ function buildSchema(format: IdFormat) {
                 tool.schema
                     .object({
                         messageId: tool.schema
-                            .string()
+                            .string({
+                                error: missingIdMessage("messageId", formatMessageRef(1, format)),
+                            })
                             .describe(
                                 `Raw message ID to compress (e.g. ${formatMessageRef(1, format)})`,
                             ),
@@ -45,7 +48,7 @@ function buildSchema(format: IdFormat) {
                             .string()
                             .describe("Short label (3-5 words) for this one message summary"),
                         summary: tool.schema
-                            .string()
+                            .string({ error: MISSING_SUMMARY_MESSAGE })
                             .describe("Complete technical summary replacing that one message"),
                     })
                     .strict(),
@@ -91,11 +94,9 @@ export function createCompressMessageTool(ctx: ToolContext): ReturnType<typeof t
                 const preparedPlans: Array<{
                     plan: (typeof plans)[number]
                     summaryWithTools: string
-                    evidence: ChildEvidenceCollector
                 }> = []
 
                 for (const plan of plans) {
-                    const evidence: ChildEvidenceCollector = []
                     const summaryWithPromptInfo = appendProtectedPromptInfo(
                         plan.entry.summary,
                         plan.selection,
@@ -104,22 +105,18 @@ export function createCompressMessageTool(ctx: ToolContext): ReturnType<typeof t
                         ctx.config.compress.protectTags,
                     )
 
-                    const summaryWithTools = await appendProtectedTools(
-                        ctx.client,
+                    const summaryWithTools = appendProtectedTools(
                         ctx.state,
-                        ctx.config.experimental.allowSubAgents,
                         summaryWithPromptInfo,
                         plan.selection,
                         searchContext,
                         ctx.config.compress.protectedTools,
                         ctx.config.protectedFilePatterns,
-                        ctx.nativeInputProof ? evidence : undefined,
                     )
 
                     preparedPlans.push({
                         plan,
                         summaryWithTools,
-                        evidence,
                     })
                 }
 
@@ -131,10 +128,7 @@ export function createCompressMessageTool(ctx: ToolContext): ReturnType<typeof t
                     summaryTokens: number
                     protectedChildEvidence?: ReturnType<typeof assembleChildEvidence>
                 }> = []
-                for (const [
-                    index,
-                    { summaryWithTools, plan, evidence },
-                ] of preparedPlans.entries()) {
+                for (const [index, { summaryWithTools, plan }] of preparedPlans.entries()) {
                     const storedSummary = wrapCompressedSummary(
                         plannedBlockIds[index],
                         summaryWithTools,
@@ -148,7 +142,7 @@ export function createCompressMessageTool(ctx: ToolContext): ReturnType<typeof t
                               plan.selection.toolIds,
                               [],
                               searchContext,
-                              evidence,
+                              [],
                               prune.blocksById,
                           )
                         : undefined

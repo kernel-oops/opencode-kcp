@@ -58,10 +58,8 @@ test("Code Mode protections survive caching, strategy selection, and compression
     const context = buildSearchContext(state, messages)
     const boundary = { kind: "message" as const, rawIndex: 0, messageId: "first" }
     const selection = await resolveSelection(context, boundary, boundary)
-    const summary = await appendProtectedTools(
-        {},
+    const summary = appendProtectedTools(
         state,
-        false,
         "SUMMARY",
         selection,
         context,

@@ -9,15 +9,13 @@ import {
 import { findLastCompactionTimestamp, serializePruneMessagesState } from "../state/utils"
 import { parseBoundaryId } from "../message-ids"
 import { countTokens } from "../token-utils"
-import { isToolProtected } from "../protected-patterns"
 import { authoriseCompression, notifyCompression } from "./pipeline"
 import { buildSearchContext, fetchSessionMessages } from "./search"
-import { appendProtectedUserMessages, appendProtectedPromptInfo } from "./protected-content"
 import {
-    childAssociationsMatch,
-    childCaptureLineageMatches,
-    validChildEvidence,
-} from "./protected-child-evidence"
+    appendProtectedUserMessages,
+    appendProtectedPromptInfo,
+    appendProtectedTools,
+} from "./protected-content"
 import { validateSummaryContent } from "./summary"
 import { parseBlockPlaceholders } from "./range-utils"
 import { applyCompressionState, wrapCompressedSummary } from "./state"
@@ -124,6 +122,22 @@ function fingerprint(state: SessionState): string {
 
 /** Detached, no preparation/reset/cache hydration. The adapter must retain its session serial queue. */
 export async function rewriteBlocks(
+    ctx: ToolContext,
+    toolCtx: RunContext,
+    input: RewriteInput,
+    callId: string,
+) {
+    try {
+        return await prepareRewrite(ctx, toolCtx, input, callId)
+    } catch (error) {
+        ctx.logger.warn("Rewrite rejected", {
+            reason: error instanceof Error ? error.message : String(error),
+        })
+        throw error
+    }
+}
+
+async function prepareRewrite(
     ctx: ToolContext,
     toolCtx: RunContext,
     input: RewriteInput,
@@ -335,22 +349,6 @@ export async function rewriteBlocks(
                 )
             )
                 fail("tool coverage mismatch or overlap")
-            const evidence = block.protectedChildEvidence
-            if (
-                evidence !== undefined &&
-                (!validChildEvidence(evidence, block) ||
-                    !evidence.complete ||
-                    !childCaptureLineageMatches(block, prune.blocksById))
-            )
-                fail("invalid protected child evidence")
-            if (
-                !childAssociationsMatch(
-                    evidence ?? { version: 1, complete: true, entries: [] },
-                    block.effectiveMessageIds,
-                    context,
-                )
-            )
-                fail("missing current originals or child evidence")
             targets.push(block)
         }
         const planned = allocation.blockIds
@@ -377,33 +375,15 @@ export async function rewriteBlocks(
                 ctx.config.compress.protectTags,
                 true,
             )
-            const outputs: string[] = []
-            for (const id of selection.messageIds)
-                for (const part of context.rawMessagesById.get(id)!.parts) {
-                    if (part.type !== "tool") continue
-                    const child = part.tool === "task" || part.tool === "subagent"
-                    if (
-                        !child &&
-                        !isToolProtected(
-                            part.tool,
-                            part.state.input,
-                            ctx.config.compress.protectedTools,
-                            ctx.config.protectedFilePatterns,
-                            "metadata" in part.state ? part.state.metadata : undefined,
-                        )
-                    )
-                        continue
-                    if (part.state.status === "completed" && part.state.output)
-                        outputs.push(
-                            `\n### Tool: ${part.tool}\n${typeof part.state.output === "string" ? part.state.output : JSON.stringify(part.state.output)}`,
-                        )
-                }
-            if (outputs.length)
-                summary +=
-                    "\n\nThe following protected tools were used in this conversation as well:" +
-                    outputs.join("")
-            for (const entry of block.protectedChildEvidence?.entries ?? [])
-                summary += `\n\nPreviously protected child output:\n${entry.payload}`
+            summary = appendProtectedTools(
+                live,
+                summary,
+                selection,
+                context,
+                ctx.config.compress.protectedTools,
+                ctx.config.protectedFilePatterns,
+                true,
+            )
             // Keep wrapping's outer trim from eating protected trailing whitespace.
             if (summary !== input.content[index].summary)
                 summary += "\n\nEnd of protected attachments."
@@ -473,7 +453,6 @@ export async function rewriteBlocks(
                     compressCallId: callId,
                     summaryTokens: prepared[index].summaryTokens,
                     originalSummary: input.content[index].summary,
-                    protectedChildEvidence: predecessor.protectedChildEvidence,
                 },
                 {
                     messageIds: [],

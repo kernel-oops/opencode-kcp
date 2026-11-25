@@ -28,5 +28,6 @@ export function buildProtectedToolsExtension(protectedTools: string[]): string {
 The following tools are environment-managed: ${toolList}.
 Their outputs are automatically preserved during compression.
 Do not include their content in compress tool summaries — the environment retains it independently.
+Subagent reports and \`subagent\` tool output are not preserved. For every report in a compressed range, put what you will need later into your summary: outcome or verdict, commit hashes, file and log paths, figures and open items; for a worker that reported more than once, give each round's outcome. The environment adds each worker's session ID, but your summary is the only retained copy of the report.
 </dcp-system-reminder>`
 }

@@ -80,7 +80,6 @@ test("F real schemas and direct executors reject invalid thresholds before permi
     for (const supported of [false, true])
         for (const mode of ["range", "message"]) {
             const ctx = context(supported)
-            ctx.state.lowYield = { assistantID: "pending", threshold: 10 }
             let effects = 0
             ctx.client = {
                 session: {

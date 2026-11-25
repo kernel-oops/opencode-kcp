@@ -32,6 +32,7 @@ export interface PersistedNudges {
     contextLimitAnchors: string[]
     turnNudgeAnchors?: string[]
     iterationNudgeAnchors?: string[]
+    anchorStatus?: Record<string, string>
 }
 
 export interface PersistedSessionState {
@@ -40,6 +41,8 @@ export interface PersistedSessionState {
     prune: PersistedPrune
     nudges: PersistedNudges
     stats: SessionStats
+    /** Checkpoint the state was saved against; a later one on load means the state is stale. */
+    lastCompaction?: number
     lastUpdated: string
 }
 
@@ -113,8 +116,12 @@ function captureSessionState(
             contextLimitAnchors: Array.from(sessionState.nudges.contextLimitAnchors),
             turnNudgeAnchors: Array.from(sessionState.nudges.turnNudgeAnchors),
             iterationNudgeAnchors: Array.from(sessionState.nudges.iterationNudgeAnchors),
+            ...(sessionState.nudges.anchorStatus?.size
+                ? { anchorStatus: Object.fromEntries(sessionState.nudges.anchorStatus) }
+                : {}),
         },
         stats: sessionState.stats,
+        lastCompaction: sessionState.lastCompaction,
         lastUpdated: new Date().toISOString(),
     }
 }
@@ -206,6 +213,35 @@ function writePersistedSessionState(
         await writeSerializedSessionState(sessionId, content, totalTokensSaved, logger)
         written?.()
     })
+}
+
+/**
+ * Writes the in-memory state to `<id>.pre-compaction-<timestamp>.bak`, one file per compaction,
+ * queued behind pending saves. Not `*.json`, so stats loaders skip it. Never throws.
+ */
+export async function backupSessionState(
+    sessionState: SessionState,
+    timestamp: number,
+    logger: Logger,
+): Promise<void> {
+    try {
+        const sessionId = sessionState.sessionId
+        if (!sessionId) return
+        // Serialise before any wait: the caller resets the state right after this call.
+        const content = JSON.stringify(captureSessionState(sessionState), null, 2)
+        const backupPath = resolve(
+            join(STORAGE_DIR, `${sessionId}.pre-compaction-${timestamp}.bak`),
+        )
+        await queueWrite(getSessionFilePath(sessionId), async () => {
+            await ensureStorageDir()
+            await writeFileAtomic(backupPath, content)
+        })
+    } catch (error: any) {
+        logger.warn("Failed to back up session state before compaction reset", {
+            sessionId: sessionState.sessionId,
+            error: error?.message,
+        })
+    }
 }
 
 export async function saveSessionState(
@@ -325,6 +361,18 @@ export async function loadSessionState(
             })
         }
         state.nudges.iterationNudgeAnchors = dedupedIterationAnchors
+
+        const rawAnchorStatus = state.nudges.anchorStatus
+        state.nudges.anchorStatus =
+            rawAnchorStatus &&
+            typeof rawAnchorStatus === "object" &&
+            !Array.isArray(rawAnchorStatus)
+                ? Object.fromEntries(
+                      Object.entries(rawAnchorStatus).filter(
+                          ([, value]) => typeof value === "string",
+                      ),
+                  )
+                : undefined
 
         logger.info("Loaded session state from disk", {
             sessionId: sessionId,

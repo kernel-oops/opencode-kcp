@@ -4,6 +4,7 @@ import { filterMessages } from "../shape"
 import {
     buildSubagentResultText,
     getSubAgentId,
+    isBackgroundSubagentStub,
     mergeSubagentResult,
     transformSubagentResultOutput,
 } from "../../subagents/subagent-results"
@@ -39,6 +40,10 @@ export const injectExtendedSubAgentResults = async (
                 continue
             }
             if (part.state?.status !== "completed" || typeof part.state.output !== "string") {
+                continue
+            }
+            // Never freeze a running child's partial text as its result.
+            if (isBackgroundSubagentStub(part)) {
                 continue
             }
 

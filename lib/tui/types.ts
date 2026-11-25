@@ -19,7 +19,11 @@ export type Theme = Pick<
 export type ThemeColor = keyof Theme
 export type ViewApi = {
     theme: { readonly current: Theme }
-    renderer: Pick<TuiApi["renderer"], "height" | "on" | "off">
+    renderer: {
+        readonly height: number
+        on(event: "resize", listener: () => void): void
+        off(event: "resize", listener: () => void): void
+    }
     ui: { dialog: { clear(): void } }
 }
 export type StatsReport = Awaited<ReturnType<typeof buildStatsReport>>

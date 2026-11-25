@@ -1,4 +1,5 @@
 import { tool } from "../tool"
+import { MISSING_SUMMARY_MESSAGE, missingIdMessage } from "./summary"
 import { minimumReductionPercentSchema } from "./low-yield"
 import type { ToolContext } from "./types"
 import { countTokens } from "../token-utils"
@@ -36,12 +37,12 @@ import {
     wrapCompressedSummary,
 } from "./state"
 import type { CompressRangeToolArgs } from "./types"
-import { assembleChildEvidence, type ChildEvidenceCollector } from "./protected-child-evidence"
+import { assembleChildEvidence } from "./protected-child-evidence"
 import { rewriteBlocks, completeRewrite, type RewriteInput } from "./rewrite"
 
 function buildSchema(format: IdFormat, supportsRewrite = false) {
     return {
-        minimumReductionPercent: minimumReductionPercentSchema(supportsRewrite),
+        minimumReductionPercent: minimumReductionPercentSchema(),
         topic: tool.schema
             .string()
             .describe("Short label (3-5 words) for display - e.g., 'Auth System Exploration'"),
@@ -50,17 +51,27 @@ function buildSchema(format: IdFormat, supportsRewrite = false) {
                 tool.schema
                     .object({
                         startId: tool.schema
-                            .string()
+                            .string({
+                                error: missingIdMessage(
+                                    "startId",
+                                    `${formatMessageRef(12, format)} or ${formatBlockRef(3, format)}`,
+                                ),
+                            })
                             .describe(
                                 `Message or block ID marking the beginning of range (e.g. ${formatMessageRef(1, format)}, ${formatBlockRef(2, format)})`,
                             ),
                         endId: tool.schema
-                            .string()
+                            .string({
+                                error: missingIdMessage(
+                                    "endId",
+                                    `${formatMessageRef(12, format)} or ${formatBlockRef(3, format)}`,
+                                ),
+                            })
                             .describe(
                                 `Message or block ID marking the end of range (e.g. ${formatMessageRef(12, format)}, ${formatBlockRef(5, format)})`,
                             ),
                         summary: tool.schema
-                            .string()
+                            .string({ error: MISSING_SUMMARY_MESSAGE })
                             .describe("Complete technical summary replacing all content in range"),
                         ...(supportsRewrite ? { rewrite: tool.schema.boolean().optional() } : {}),
                     })
@@ -114,12 +125,10 @@ export function createCompressRangeTool(ctx: ToolContext): ReturnType<typeof too
                     anchorMessageId: string
                     finalSummary: string
                     consumedBlockIds: number[]
-                    evidence: ChildEvidenceCollector
                 }> = []
                 let totalCompressedMessages = 0
 
                 for (const plan of resolvedPlans) {
-                    const evidence: ChildEvidenceCollector = []
                     const parsedPlaceholders = parseBlockPlaceholders(
                         plan.entry.summary,
                         ctx.state.idFormat,
@@ -156,16 +165,13 @@ export function createCompressRangeTool(ctx: ToolContext): ReturnType<typeof too
                         ctx.config.compress.protectTags,
                     )
 
-                    const summaryWithTools = await appendProtectedTools(
-                        ctx.client,
+                    const summaryWithTools = appendProtectedTools(
                         ctx.state,
-                        ctx.config.experimental.allowSubAgents,
                         summaryWithPromptInfo,
                         plan.selection,
                         searchContext,
                         ctx.config.compress.protectedTools,
                         ctx.config.protectedFilePatterns,
-                        ctx.nativeInputProof ? evidence : undefined,
                     )
 
                     const completedSummary = appendMissingBlockSummaries(
@@ -182,7 +188,6 @@ export function createCompressRangeTool(ctx: ToolContext): ReturnType<typeof too
                         anchorMessageId: plan.anchorMessageId,
                         finalSummary: completedSummary.expandedSummary,
                         consumedBlockIds: completedSummary.consumedBlockIds,
-                        evidence,
                     })
                 }
 
@@ -208,7 +213,7 @@ export function createCompressRangeTool(ctx: ToolContext): ReturnType<typeof too
                               preparedPlan.selection.toolIds,
                               preparedPlan.consumedBlockIds.map((id) => prune.blocksById.get(id)),
                               searchContext,
-                              preparedPlan.evidence,
+                              [],
                               prune.blocksById,
                           )
                         : undefined

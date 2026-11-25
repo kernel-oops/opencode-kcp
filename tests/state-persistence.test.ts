@@ -21,8 +21,9 @@ const {
     saveManualModeSetting,
     loadManualModeSetting,
     commitSessionState,
+    loadAllSessionStats,
 } = await import("../lib/state/persistence")
-const { createSessionState } = await import("../lib/state/state")
+const { createSessionState, checkSession } = await import("../lib/state/state")
 const { Logger } = await import("../lib/logger")
 after(() => fs.rm(root, { recursive: true, force: true }))
 
@@ -73,6 +74,81 @@ function proofState(id: string) {
     value.prune.messages.activeByAnchorMessageId.set("source", 1)
     return value
 }
+
+test("compaction queues an in-memory backup before the reset save and ignores backups in stats", async (t) => {
+    const value = proofState("compaction-backup")
+    const logger = new Logger(false)
+    const entered = deferred(),
+        release = deferred(),
+        original = fs.rename
+    let held = false,
+        failBackup = false,
+        backupFailed = false
+    t.mock.method(fs, "rename", async (...args) => {
+        if (failBackup && String(args[1]).endsWith(".bak")) {
+            backupFailed = true
+            throw new Error("backup failed")
+        }
+        if (!held) {
+            held = true
+            entered.resolve()
+            await release.promise
+        }
+        return original(...args)
+    })
+    syncBuiltinESMExports()
+    t.after(() => {
+        t.mock.restoreAll()
+        syncBuiltinESMExports()
+    })
+    const pending = saveSessionState(value, logger)
+    await entered.promise
+    value.prune.messages.blocksById.get(1)!.summary = "Latest in memory"
+    const messages: any[] = [
+        {
+            info: { id: "u", sessionID: value.sessionId, role: "user", time: { created: 1 } },
+            parts: [{ type: "text", text: "hello" }],
+        },
+        {
+            info: {
+                id: "a",
+                sessionID: value.sessionId,
+                role: "assistant",
+                summary: true,
+                time: { created: 42 },
+            },
+            parts: [],
+        },
+    ]
+    await checkSession({}, value, logger, messages, false)
+    assert.equal(value.prune.messages.blocksById.size, 0)
+    release.resolve()
+    await pending
+    await saveSessionState(value, logger)
+    const backup = JSON.parse(
+        await fs.readFile(join(storage, "compaction-backup.pre-compaction-42.bak"), "utf8"),
+    )
+    assert.equal(backup.prune.messages.blocksById["1"].summary, "Latest in memory")
+    const saved = await loadSessionState("compaction-backup", logger)
+    assert.deepEqual(saved!.prune.messages!.blocksById, {})
+    const stats = await loadAllSessionStats(logger)
+    assert.equal(stats.sessionCount, 1)
+    assert.equal(stats.totalTokens, 1)
+    failBackup = true
+    const failing = proofState("failed-backup")
+    const failureMessages = messages.map((message) => ({
+        ...message,
+        info: { ...message.info, sessionID: failing.sessionId },
+    }))
+    await assert.doesNotReject(checkSession({}, failing, logger, failureMessages, false))
+    assert.equal(failing.prune.messages.blocksById.size, 0)
+    await saveSessionState(failing, logger)
+    assert.equal(backupFailed, true)
+    assert.deepEqual(
+        (await loadSessionState("failed-backup", logger))!.prune.messages!.blocksById,
+        {},
+    )
+})
 
 test("strict commits share ordinary/manual file ordering and grant proof only after rename", async (t) => {
     const first = proofState("strict-order"),

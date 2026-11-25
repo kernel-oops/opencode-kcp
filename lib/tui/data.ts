@@ -54,6 +54,7 @@ export async function buildSessionState(
         state.nudges.contextLimitAnchors = new Set(persisted.nudges.contextLimitAnchors || [])
         state.nudges.turnNudgeAnchors = new Set(persisted.nudges.turnNudgeAnchors || [])
         state.nudges.iterationNudgeAnchors = new Set(persisted.nudges.iterationNudgeAnchors || [])
+        state.nudges.anchorStatus = new Map(Object.entries(persisted.nudges.anchorStatus || {}))
         state.stats = {
             pruneTokenCounter: persisted.stats?.pruneTokenCounter || 0,
             totalPruneTokens: persisted.stats?.totalPruneTokens || 0,

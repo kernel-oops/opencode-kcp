@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import type { Message } from "@opencode/ai/schema/messages"
+import { Media, type Message } from "@opencode/ai/effect"
 import { project } from "../lib/v2/messages"
 import { createSessionState, type CompressionBlock } from "../lib/state"
 import { assignMessageRefs } from "../lib/message-ids"
@@ -29,7 +29,7 @@ function transcript(): Message[] {
             id: "msg_user",
             role: "user",
             content: [
-                { type: "media", mediaType: "image/png", data: new Uint8Array([0, 255]) },
+                { type: "media", media: Media.bytes(new Uint8Array([0, 255]), "image/png") },
                 { type: "text", text: "Inspect this", cache: { type: "ephemeral" } },
             ],
         },
@@ -132,7 +132,8 @@ test("V2 sends reminder and reference to the model without changing stored input
         .join("\n")
     assert.ok(outgoing.includes(TURN_NUDGE.trim()))
     assert.match(outgoing, /@[1-9]\d*@/)
-    assert.deepEqual(native, before)
+    // structuredClone intentionally drops Asset prototypes; compare the same serialisable view.
+    assert.deepEqual(structuredClone(native), before)
 })
 
 test("V2 tool pruning replaces only marked results", () => {

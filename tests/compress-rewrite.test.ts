@@ -20,6 +20,7 @@ const { tokenCounter } = await import("../lib/token-counter")
 const { Logger } = await import("../lib/logger")
 const { summaryHash } = await import("../lib/compress/summary")
 const { mergeSubagentResult } = await import("../lib/subagents/subagent-results")
+const { restoreChildReports } = await import("../lib/compress/protected-child-evidence")
 let counted: string[] = []
 const exactCount = tokenCounter.count.bind(tokenCounter)
 tokenCounter.count = async (text) => {
@@ -32,7 +33,11 @@ function deferred() {
     const promise = new Promise<void>((done) => (resolve = done))
     return { resolve, promise }
 }
-async function fixture(child = false, count = 1) {
+async function fixture(
+    child = false,
+    count = 1,
+    override?: (id: string, sessionID: string) => any,
+) {
     const state = createSessionState("compact"),
         logger = new Logger(false)
     state.sessionId = `rewrite-${++next}`
@@ -68,27 +73,30 @@ async function fixture(child = false, count = 1) {
     for (let index = 1; index <= count; index++) {
         const id = `source-${index}`,
             call = `tool-${index}`
-        raw.push({
-            info: {
-                id,
-                sessionID: state.sessionId,
-                role: "assistant",
-                time: { created: 2 + index },
-            },
-            parts: [
-                {
-                    type: "tool",
-                    tool: child ? "task" : "read",
-                    callID: call,
-                    state: {
-                        status: "completed",
-                        input: {},
-                        output: "RAW RECEIPT",
-                        metadata: child ? { sessionId: "child" } : {},
-                    },
+        const replaced = override?.(id, state.sessionId!)
+        if (replaced) raw.push(replaced)
+        else
+            raw.push({
+                info: {
+                    id,
+                    sessionID: state.sessionId,
+                    role: "assistant",
+                    time: { created: 2 + index },
                 },
-            ],
-        })
+                parts: [
+                    {
+                        type: "tool",
+                        tool: child ? "task" : "read",
+                        callID: call,
+                        state: {
+                            status: "completed",
+                            input: {},
+                            output: "RAW RECEIPT",
+                            metadata: child ? { sessionId: "child" } : {},
+                        },
+                    },
+                ],
+            })
         const stored = wrapCompressedSummary(
             index,
             "Old narrative. ".repeat(150) + (child ? payload : ""),
@@ -127,7 +135,7 @@ async function fixture(child = false, count = 1) {
             },
             {
                 messageIds: [id],
-                toolIds: [call],
+                toolIds: replaced?.info.role === "user" ? [] : [call],
                 messageTokenById: new Map([[id, 10]]),
                 requiredBlockIds: [],
                 startReference: { kind: "message", rawIndex: index },
@@ -402,17 +410,17 @@ test("strict occupancy is revalidated immediately before rename without repairin
         [],
     )
 })
-test("complete prior A and raw receipt survive opaquely with latest child inaccessible and current protections disabled", async () => {
+test("rewrite omits prior child payload and does not read latest child", async () => {
     const value = await fixture(true)
     value.state.subAgentResultCache.set("tool-1", "Latest B")
     const result = await rewriteBlocks(value.ctx, value.tool, value.input, "new-call")
     assert.equal(result.status, "published")
     assert.equal(value.childReads(), 0)
     const successor = value.state.prune.messages.blocksById.get(2)!
-    assert.ok(successor.summary.includes(value.payload))
-    assert.ok(successor.summary.includes("RAW RECEIPT"))
+    assert.ok(!successor.summary.includes(value.payload))
+    assert.ok(!successor.summary.includes("RAW RECEIPT"))
     assert.ok(!successor.summary.includes("Latest B"))
-    assert.equal(successor.protectedChildEvidence!.entries[0].capturedBlockId, 1)
+    assert.match(successor.summary, /- child \| completed \|/)
 })
 
 test("successful commit publishes detached manual refresh without re-enabling a stale live setting", async () => {
@@ -531,21 +539,65 @@ test("all members must shrink; equality, duplicates and the full protected floor
     await unchanged(floor, () => rewriteBlocks(floor.ctx, floor.tool, floor.input, "new-call"))
 })
 
-test("legacy, cache-only and incomplete child evidence cannot be rescued by an apparently complete raw receipt", async () => {
-    for (const metadata of [
-        undefined,
-        { version: 1, complete: false, entries: [] },
-        { version: 99, complete: true, entries: [] },
-    ]) {
-        const value = await fixture(true)
-        value.state.prune.messages.blocksById.get(1)!.protectedChildEvidence = metadata as any
-        value.state.subAgentResultCache.set("tool-1", value.payload)
-        value.raw[1].parts[0].state.output = value.payload
-        await saveSessionState(value.state, value.ctx.logger)
-        await unchanged(value, () => rewriteBlocks(value.ctx, value.tool, value.input, "new-call"))
-        assert.equal(value.childReads(), 0)
-    }
+test("fresh re-attestation still rejects growth after preserving the exact prior bytes", async () => {
+    const value = await fixture(true)
+    const block = value.state.prune.messages.blocksById.get(1)!
+    block.summary = wrapCompressedSummary(1, value.payload, "compact")
+    block.protectedChildEvidence = { version: 1, complete: false, entries: [] }
+    value.ctx.client.session.messages = async ({ path }: any) => ({
+        data:
+            path.id === value.state.sessionId
+                ? value.raw
+                : [
+                      {
+                          info: {
+                              id: "final",
+                              sessionID: "child",
+                              role: "assistant",
+                              time: { created: 1 },
+                          },
+                          parts: [
+                              {
+                                  type: "text",
+                                  text: "A </task_result> literal 🐈\n<!-- dcp-subagent-result:v1 1 2 3 -->",
+                              },
+                          ],
+                      },
+                  ],
+    })
+    await saveSessionState(value.state, value.ctx.logger)
+    const before = snapshot(value)
+    await assert.rejects(
+        rewriteBlocks(value.ctx, value.tool, value.input, "new-call"),
+        /strictly shrink/,
+    )
+    assert.equal(snapshot(value), before)
 })
+
+test("errored child call without a session has no report to attest; reason is logged on rejection", async () => {
+    const value = await fixture(true)
+    value.state.prune.messages.blocksById.get(1)!.protectedChildEvidence = {
+        version: 1,
+        complete: false,
+        entries: [],
+    }
+    value.raw[1].parts[0].state = { status: "error", input: {}, error: "failed before launch" }
+    await saveSessionState(value.state, value.ctx.logger)
+    assert.equal(
+        (await rewriteBlocks(value.ctx, value.tool, value.input, "new-call")).status,
+        "published",
+    )
+    assert.equal(value.childReads(), 0)
+    const rejected = await fixture()
+    const reasons: any[] = []
+    rejected.ctx.logger.warn = (message: string, data: any) => reasons.push({ message, ...data })
+    rejected.input.content[0].summary = "growth ".repeat(2000)
+    await unchanged(rejected, () =>
+        rewriteBlocks(rejected.ctx, rejected.tool, rejected.input, "new-call"),
+    )
+    assert.match(reasons[0].reason, /strictly shrink/)
+})
+
 test("count failure and in-place target change during awaited counting never publish", async (t) => {
     const value = await fixture()
     const original = tokenCounter.count
@@ -751,4 +803,189 @@ test("queued supported reset waits for rewrite; pending mode is consumed only on
     assert.equal((await pending).status, "published")
     await queued
     assert.equal(value.state.prune.messages.visibleBlockIds.size, 0)
+})
+
+test("rewrite of a nested block with duplicated worker reports keeps each distinct output once", async () => {
+    const value = await fixture(true, 3)
+    const { assembleChildEvidence, validChildEvidence } =
+        await import("../lib/compress/protected-child-evidence")
+    const { buildSearchContext } = await import("../lib/compress/search")
+    const blocks = value.state.prune.messages.blocksById
+    const consumed = [1, 2, 3].map((id) => blocks.get(id)!)
+    // Old state: every continuation of the same child repeated the identical report.
+    const old = wrapCompressedSummary(
+        4,
+        consumed.map((block) => block.summary).join("\n"),
+        "compact",
+    )
+    assert.equal(old.split(value.payload).length - 1, 3)
+    const evidence = assembleChildEvidence(
+        4,
+        old,
+        [],
+        [],
+        consumed,
+        buildSearchContext(value.state, value.raw),
+        [],
+        blocks,
+    )
+    applyCompressionState(
+        value.state,
+        {
+            topic: "Nested",
+            batchTopic: "Nested",
+            startId: "@1@",
+            endId: "@3@",
+            mode: "range",
+            runId: 4,
+            compressMessageId: "origin-4",
+            compressCallId: "compress-4",
+            summaryTokens: old.length,
+            protectedChildEvidence: evidence,
+        },
+        {
+            messageIds: [],
+            toolIds: [],
+            messageTokenById: new Map(),
+            requiredBlockIds: [1, 2, 3],
+            startReference: { kind: "message", rawIndex: 0 },
+            endReference: { kind: "message", rawIndex: value.raw.length - 1 },
+        },
+        "source-3",
+        4,
+        old,
+        [1, 2, 3],
+    )
+    value.raw.push({
+        info: {
+            id: "origin-4",
+            sessionID: value.state.sessionId,
+            role: "assistant",
+            time: { created: 30 },
+        },
+        parts: [
+            {
+                type: "tool",
+                tool: "compress",
+                callID: "compress-4",
+                state: { status: "completed", input: {}, output: "Compressed" },
+            },
+        ],
+    })
+    value.state.prune.messages.nextBlockId = 5
+    value.state.prune.messages.nextRunId = 5
+    await saveSessionState(value.state, value.ctx.logger)
+    value.state.prune.messages = await loadPruneMessagesState(
+        (await loadSessionState(value.state.sessionId!, value.ctx.logger))!.prune.messages,
+    )
+    const loaded = value.state.prune.messages.blocksById.get(4)!
+    assert.ok(validChildEvidence(loaded.protectedChildEvidence, loaded))
+    assert.equal(restoreChildReports(loaded).length, 3)
+    value.state.prune.messages.visibleBlockIds = prune(
+        value.state,
+        value.ctx.logger,
+        value.ctx.config,
+        structuredClone(value.raw),
+    )
+    value.input.content = [{ startId: "@b4@", endId: "@b4@", summary: "Short", rewrite: true }]
+    assert.equal(
+        (await rewriteBlocks(value.ctx, value.tool, value.input, "new-call")).status,
+        "published",
+    )
+    const block = value.state.prune.messages.blocksById.get(5)!
+    assert.ok(!block.summary.includes(value.payload))
+    assert.ok(!block.summary.includes("RAW RECEIPT"))
+    assert.equal(block.summary.split("- child | completed |").length - 1, 1)
+    assert.ok(block.summaryTokens < (await tokenCounter.count(old)))
+    assert.equal(value.childReads(), 0)
+})
+
+test("T4 rewrites old report sections into worker lines while preserving skill output", async () => {
+    const value = await fixture(true)
+    const old = value.state.prune.messages.blocksById.get(1)!
+    old.summary = wrapCompressedSummary(
+        1,
+        "Old narrative ".repeat(150) +
+            "\n### Subagent report\nOBSOLETE REPORT TEXT\n" +
+            "### Subagent report\nSECOND OLD REPORT\n" +
+            "Previously protected child output:\nOLD CHILD PAYLOAD",
+        "compact",
+    )
+    delete old.protectedChildEvidence
+    value.raw[1].parts.push({
+        type: "tool",
+        tool: "skill",
+        callID: "skill-1",
+        state: { status: "completed", input: {}, output: "VERBATIM SKILL OUTPUT\nTrailing bytes." },
+    })
+    old.effectiveToolIds.push("skill-1")
+    value.ctx.config.compress.protectedTools = ["skill"]
+    await saveSessionState(value.state, value.ctx.logger)
+    value.state.prune.messages = await loadPruneMessagesState(
+        (await loadSessionState(value.state.sessionId!, value.ctx.logger))!.prune.messages,
+    )
+    value.state.prune.messages.visibleBlockIds = prune(
+        value.state,
+        value.ctx.logger,
+        value.ctx.config,
+        structuredClone(value.raw),
+    )
+    assert.equal(
+        (await rewriteBlocks(value.ctx, value.tool, value.input, "t4")).status,
+        "published",
+    )
+    const result = value.state.prune.messages.blocksById.get(2)!
+    assert.match(result.summary, /- child \| completed \|/)
+    assert.match(result.summary, /### Tool: skill\nVERBATIM SKILL OUTPUT\nTrailing bytes\./)
+    assert.doesNotMatch(result.summary, /OBSOLETE REPORT TEXT|SECOND OLD REPORT|OLD CHILD PAYLOAD/)
+    assert.ok(result.summaryTokens < (await tokenCounter.count(old.summary)))
+    assert.equal(value.childReads(), 0)
+})
+
+test("rewrite records worker state without copying reports or fetching running children", async () => {
+    const report =
+        '<subagent sessionID="child" state="running" description="Work">\nPartial </task_result> 🐈\n</subagent>'
+    for (const kind of ["report", "stub"]) {
+        const value = await fixture(false, 1, (id, sessionID) =>
+            kind === "report"
+                ? {
+                      info: {
+                          id,
+                          sessionID,
+                          role: "user",
+                          time: { created: 3 },
+                      },
+                      parts: [{ type: "text", text: report }],
+                  }
+                : {
+                      info: { id, sessionID, role: "assistant", time: { created: 3 } },
+                      parts: [
+                          {
+                              type: "tool",
+                              tool: "subagent",
+                              callID: "tool-1",
+                              state: {
+                                  status: "completed",
+                                  input: {},
+                                  output: "The subagent is working in the background (sessionID: child).",
+                                  metadata: { sessionID: "child", status: "running" },
+                              },
+                          },
+                      ],
+                  },
+        )
+        assert.equal(
+            (await rewriteBlocks(value.ctx, value.tool, value.input, `new-${kind}`)).status,
+            "published",
+        )
+        const summary = value.state.prune.messages.blocksById.get(2)!.summary
+        assert.equal(value.childReads(), 0)
+        assert.ok(!summary.includes("Previously protected child output"))
+        assert.match(
+            summary,
+            kind === "report" ? /- child \| running \| Work/ : /- child \| launched \|/,
+        )
+        assert.ok(!summary.includes(report))
+        assert.ok(!summary.includes("The subagent is working in the background"))
+    }
 })

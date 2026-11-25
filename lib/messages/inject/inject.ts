@@ -28,7 +28,92 @@ import {
     getNudgeFrequency,
     getModelInfo,
     isContextOverLimits,
+    STRETCHES_HEAD,
 } from "./utils"
+import { formatTokens, renderContextStatus } from "../../prompts/extensions/nudge"
+
+// Each compress rewrites the whole prompt cache: ask only once enough new raw conversation exists.
+const MIN_NEW_TOKENS = 75_000
+// shortcut: counts only raw content after the last block; upgrade if models leave large gaps before it.
+export function newRawTokens(messages: WithParts[]): number {
+    const lastBlock = messages.findLastIndex((message) =>
+        message.info.id.startsWith("msg_dcp_summary"),
+    )
+    let characters = 0
+    for (const message of messages.slice(lastBlock + 1))
+        for (const part of message.parts) {
+            if (part.type === "text") characters += part.text.length
+            if (part.type === "tool" && part.tool !== "compress") {
+                characters += JSON.stringify(part.state.input)?.length ?? 0
+                if (part.state.status === "completed" && typeof part.state.output === "string")
+                    characters += part.state.output.length
+            }
+        }
+    return characters / 4
+}
+
+const STRETCH_MIN_TOKENS = 20_000
+const STRETCH_MIN_SHARE = 0.1
+
+/**
+ * The largest raw runs outside every block, before the current turn, named by the boundary tags the
+ * model sees, so a long session can find its bulk. `turnStart` is the native id of the current
+ * turn's first message; without it nothing is named. `carried` adds reasoning tokens the request still
+ * replays (OpenAI only). Empty when no run reaches 20k tokens or 10% of the view.
+ */
+export function uncoveredStretches(
+    state: SessionState,
+    messages: WithParts[],
+    viewTokens: number,
+    turnStart: string | undefined,
+    carried: (message: WithParts) => number = () => 0,
+): string {
+    // The current turn starts at the last native user message (KCP summaries are user-role too).
+    // Not in view (checkpointed or compressed away) means its position is unknown: name nothing.
+    const end = turnStart === undefined ? -1 : messages.findIndex((m) => m.info.id === turnStart)
+    if (end < 0) return ""
+    // Only tags injectMessageIds renders (range mode) are usable as startId/endId.
+    const tag = (message: WithParts) =>
+        !isIgnoredUserMessage(message) &&
+        (message.info.role === "user" || (message.info.role === "assistant" && hasContent(message)))
+            ? state.messageIds.byRawId.get(message.info.id)
+            : undefined
+    const runs: { start: string; end: string; tokens: number; count: number }[] = []
+    let run: (typeof runs)[number] | undefined
+    // Untagged messages count only once a later tag closes the range around them.
+    let pending = { tokens: 0, count: 0 }
+    for (const message of messages.slice(0, end)) {
+        if (message.info.id.startsWith("msg_dcp_summary")) {
+            run = undefined
+            continue
+        }
+        const ref = tag(message)
+        if (!run) {
+            if (!ref) continue
+            run = { start: ref, end: ref, tokens: 0, count: 0 }
+            runs.push(run)
+            pending = { tokens: 0, count: 0 }
+        }
+        pending.tokens += newRawTokens([message]) + carried(message)
+        pending.count++
+        if (ref) {
+            run.end = ref
+            run.tokens += pending.tokens
+            run.count += pending.count
+            pending = { tokens: 0, count: 0 }
+        }
+    }
+    const floor = Math.min(STRETCH_MIN_TOKENS, viewTokens * STRETCH_MIN_SHARE)
+    const top = runs
+        .filter((r) => r.tokens >= floor)
+        .sort((a, b) => b.tokens - a.tokens)
+        .slice(0, 3)
+    if (!top.length) return ""
+    const list = top
+        .map((r) => `${r.start}–${r.end} (~${formatTokens(r.tokens)} tokens, ${r.count} messages)`)
+        .join(", ")
+    return `${STRETCHES_HEAD.slice(1)}${list}.\nIf compression is warranted, prefer ordinary ranges of finished work. Use these candidates only if their tags are still visible; keep active evidence and do not repeat the reminder in your reply.`
+}
 
 export const injectCompressNudges = async (
     state: SessionState,
@@ -38,6 +123,8 @@ export const injectCompressNudges = async (
     prompts: RuntimePrompts,
     compressionPriorities?: CompressionPriorityMap,
     createAnchors = true,
+    carriedReasoning?: (message: WithParts) => number,
+    turnStart?: string,
 ): Promise<void> => {
     if (compressPermission(state, config) === "deny") {
         return
@@ -59,6 +146,7 @@ export const injectCompressNudges = async (
         state.nudges.contextLimitAnchors.clear()
         state.nudges.turnNudgeAnchors.clear()
         state.nudges.iterationNudgeAnchors.clear()
+        state.nudges.anchorStatus?.clear()
         await saveSessionState(state, logger)
         return
     }
@@ -66,27 +154,24 @@ export const injectCompressNudges = async (
     const { providerId, modelId } = getModelInfo(messages)
     let anchorsChanged = false
 
-    const { overMaxLimit, overMinLimit } = isContextOverLimits(
-        config,
-        state,
-        providerId,
-        modelId,
-        messages,
-    )
+    const limits = isContextOverLimits(config, state, providerId, modelId, messages)
+    const { overMaxLimit, overMinLimit } = limits
+    const anchorSets = [
+        state.nudges.contextLimitAnchors,
+        state.nudges.turnNudgeAnchors,
+        state.nudges.iterationNudgeAnchors,
+    ]
+    const anchorsBefore = anchorSets.map((anchors) => new Set(anchors))
+    const newestId = messages.at(-1)?.info.id
+    const canAnchor = (id: string) =>
+        id === newestId && !anchorsBefore.some((anchors) => anchors.has(id))
 
-    if (!overMinLimit) {
-        const hadTurnAnchors = state.nudges.turnNudgeAnchors.size > 0
-        const hadIterationAnchors = state.nudges.iterationNudgeAnchors.size > 0
+    const worthIt =
+        newRawTokens(messages) >=
+        Math.min(MIN_NEW_TOKENS, (limits.minContextLimit ?? 2 * MIN_NEW_TOKENS) / 2)
 
-        if (hadTurnAnchors || hadIterationAnchors) {
-            state.nudges.turnNudgeAnchors.clear()
-            state.nudges.iterationNudgeAnchors.clear()
-            anchorsChanged = true
-        }
-    }
-
-    if (overMaxLimit) {
-        if (lastMessage) {
+    if (overMaxLimit && worthIt) {
+        if (lastMessage && canAnchor(lastMessage.message.info.id)) {
             const interval = getNudgeFrequency(config)
             const added = addAnchor(
                 state.nudges.contextLimitAnchors,
@@ -99,13 +184,17 @@ export const injectCompressNudges = async (
                 anchorsChanged = true
             }
         }
-    } else if (overMinLimit) {
+    } else if (overMinLimit && worthIt) {
         const isLastMessageUser = lastMessage?.message.info.role === "user"
 
-        if (isLastMessageUser && lastAssistantMessage) {
+        if (
+            isLastMessageUser &&
+            lastAssistantMessage &&
+            config.compress.nudgeForce === "strong" &&
+            canAnchor(lastMessage.message.info.id)
+        ) {
             const previousSize = state.nudges.turnNudgeAnchors.size
             state.nudges.turnNudgeAnchors.add(lastMessage.message.info.id)
-            state.nudges.turnNudgeAnchors.add(lastAssistantMessage.info.id)
             if (state.nudges.turnNudgeAnchors.size !== previousSize) {
                 anchorsChanged = true
             }
@@ -122,7 +211,8 @@ export const injectCompressNudges = async (
 
                 if (
                     lastMessage.index > lastUserMessageIndex &&
-                    messagesSinceUser >= iterationThreshold
+                    messagesSinceUser >= iterationThreshold &&
+                    canAnchor(lastMessage.message.info.id)
                 ) {
                     const interval = getNudgeFrequency(config)
                     const added = addAnchor(
@@ -140,6 +230,50 @@ export const injectCompressNudges = async (
             }
         }
     }
+
+    const anchorsNow = new Set(anchorSets.flatMap((anchors) => [...anchors]))
+    const anchorStatus = (state.nudges.anchorStatus ??= new Map())
+    for (const id of anchorStatus.keys()) {
+        if (!anchorsNow.has(id)) {
+            anchorStatus.delete(id)
+            anchorsChanged = true
+        }
+    }
+    // Frozen per anchor: an anchored nudge must re-render identically on later turns.
+    const status = renderContextStatus(limits)
+    // Computed only when a new anchor needs it; frozen with the status line like the rest.
+    let statusLine: string | undefined
+    const frozenStatus = () =>
+        (statusLine ??=
+            config.compress.mode === "message"
+                ? status
+                : [
+                      status,
+                      uncoveredStretches(
+                          state,
+                          messages,
+                          limits.currentTokens,
+                          turnStart,
+                          carriedReasoning,
+                      ),
+                  ]
+                      .filter(Boolean)
+                      .join("\n"))
+    // A sent anchor never gains another kind or a new status line.
+    // Anchors that predate this pass (including pre-status state) keep what they have.
+    // Turn anchors render only on one role (see collectTurnNudgeAnchors); others keep their bytes.
+    const turnRole = config.compress.nudgeForce === "strong" ? "user" : "assistant"
+    const roles = new Map(messages.map((message) => [message.info.id, message.info.role]))
+    for (const [index, anchors] of anchorSets.entries())
+        for (const id of anchors)
+            if (
+                !anchorsBefore[index].has(id) &&
+                (anchors !== state.nudges.turnNudgeAnchors || roles.get(id) === turnRole) &&
+                anchorStatus.get(id) !== frozenStatus()
+            ) {
+                anchorStatus.set(id, frozenStatus())
+                anchorsChanged = true
+            }
 
     applyAnchoredNudges(state, config, messages, prompts, compressionPriorities)
 

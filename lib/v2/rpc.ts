@@ -43,6 +43,19 @@ export const rpc = {
             }),
         },
         manual: { input: session.extend({ enabled: z.boolean() }), output: z.object({}) },
+        protectedReport: {
+            input: session.extend({ blockID: z.number().int().positive() }),
+            output: z.object({
+                reports: z.array(
+                    z.object({
+                        callId: z.string(),
+                        childSessionId: z.string(),
+                        payload: z.string(),
+                        payloadHash: z.string(),
+                    }),
+                ),
+            }),
+        },
     },
     events: {},
 } as const
