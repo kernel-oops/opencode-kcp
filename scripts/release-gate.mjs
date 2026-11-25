@@ -47,12 +47,14 @@ const DB = setting("--db", "KCP_GATE_DB")
 const STATE_DIR = setting("--state-dir", "KCP_GATE_STATE_DIR")
 const LIVE_DIST = `${CONFIG}/plugins/opencode-kcp/dist/index.js`
 const sessionsFile = flag("--sessions")
-if (!sessionsFile) die("--sessions FILE is required (JSON array of session IDs or {\"id\", \"note\"} objects)")
+if (!sessionsFile)
+    die('--sessions FILE is required (JSON array of session IDs or {"id", "note"} objects)')
 let FORCED
 try {
     const list = JSON.parse(fs.readFileSync(sessionsFile, "utf8"))
     FORCED = list.map((item) => (typeof item === "string" ? item : item.id))
-    if (!FORCED.length || FORCED.some((id) => typeof id !== "string" || !id)) throw Error("empty or malformed")
+    if (!FORCED.length || FORCED.some((id) => typeof id !== "string" || !id))
+        throw Error("empty or malformed")
 } catch (error) {
     die(`--sessions ${sessionsFile}: ${error.message}`)
 }
@@ -61,7 +63,9 @@ const unpinned = args.includes("--unpinned")
 if (unpinned) args.splice(args.indexOf("--unpinned"), 1)
 const [oldDist, newDist, newSha] = args
 if (!oldDist || !newDist || !/^[0-9a-f]{64}$/.test(newSha ?? ""))
-    die("usage: release-gate.mjs OLD_DIST NEW_DIST NEW_SHA256 --config DIR --db FILE --state-dir DIR --sessions FILE")
+    die(
+        "usage: release-gate.mjs OLD_DIST NEW_DIST NEW_SHA256 --config DIR --db FILE --state-dir DIR --sessions FILE",
+    )
 const sha = (path) => createHash("sha256").update(fs.readFileSync(path)).digest("hex")
 const shas = { old: sha(oldDist), live: sha(LIVE_DIST), new: sha(newDist) }
 if (unpinned) console.log("UNPINNED SELF-TEST: dist hashes not checked; this run can never pass")

@@ -8,6 +8,8 @@ KCP works with standard OpenCode **2.1.4**. You do not need a special OpenCode b
 
 **Release: 0.1.1 · [AGPL-3.0-or-later](LICENSE) · [Releases](https://github.com/kernel-oops/opencode-kcp/releases)**
 
+The `main` branch is ahead of the latest release (v0.1.1) and carries later work, including the gap nudge and long-session fixes. The install steps below use the published release; build from source if you want `main`.
+
 > **A very large thank-you to DCP and ACP.** KCP is built from [Dynamic Context Pruning](https://github.com/Opencode-DCP/opencode-dynamic-context-pruning), created by **tarquinen and its contributors**. Much of the code, design and everyday functionality is their work. [Active Context Pruning](https://github.com/ranxianglei/opencode-acp), by **ranxianglei and contributors**, also helped shape our thinking about letting the AI manage long conversations. KCP's code starts with DCP; we credit ACP for its ideas and our experience using it, not as a claim that we copied its implementation. Original notices and the AGPL licence are retained.
 
 [Install](#quick-start) · [What's included](#whats-included) · [DCP, ACP and KCP](#dcp-acp-and-kcp) · [Configuration](#configuration) · [Limits](#limits-worth-understanding) · [Credits](#credits-and-licence)
@@ -186,6 +188,8 @@ npm pack --ignore-scripts
 ```
 
 Build before making a package: `npm pack` does not run `prepublishOnly`. Developers need the real OpenCode SDKs and panel libraries for TypeScript checking; these are not all installed with the ready-to-run download. The published TypeScript declarations also need the appropriate SDK definitions rather than standing alone. Dependency overrides in this source checkout do not apply to people installing the package. An old-SDK compatibility test setup is not shipped or recommended as a safe dependency setup merely because its type checks pass.
+
+The current source tree runs **378 source tests + 8 logger tests** (`npm test`).
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) for development and the optional sandbox tools. GitHub's automated checks passed for the published v0.1.0 code: installation, types/build/tests/format, package privacy and fresh-install/counting/security checks. The real OpenCode server/panel tests were separate local tests, not run by GitHub. There is no automatic npm publishing workflow.
 

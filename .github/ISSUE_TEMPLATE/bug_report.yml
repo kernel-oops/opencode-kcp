@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report a bug with DCP. Please include debug logs.
+description: Report a bug with KCP. Please include debug logs.
 title: "[Bug]: "
 labels: ["bug"]
 body:
@@ -57,8 +57,8 @@ body:
     - type: input
       id: dcp-version
       attributes:
-          label: DCP Version
-          description: Which version of `@tarquinen/opencode-dcp` are you using?
+          label: KCP Version
+          description: Which version of `opencode-kcp` are you using?
           placeholder: "e.g. 3.0.4"
       validations:
           required: true

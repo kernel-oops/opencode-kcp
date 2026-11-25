@@ -46,7 +46,6 @@ test-update.ts
 docs/
 SCHEMA_NOTES.md
 
-repomix-output.xml
 
 # Real release-gate session list (private); copy scripts/release-gate.sessions.example.json to this name
 sessions.local.json
