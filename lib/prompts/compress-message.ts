@@ -6,7 +6,6 @@ export function messagePrompt(format: IdFormat = "xml"): string {
     return `Collapse selected individual messages in the conversation into detailed summaries.
 
 THE SUMMARY
-Historical DCP outgoing-view replacement markers are NOT original submitted arguments or summary content. Use the actual rendered summary/source, or stop; never resubmit an archive marker as a replacement.
 Preserve the effective state needed for correct continuation, not an archive of the investigation. Include relevant technical detail from the selected message: file paths, function signatures, decisions, constraints, findings and tool outcomes.
 
 CURRENT STATE

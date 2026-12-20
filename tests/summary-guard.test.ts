@@ -14,6 +14,7 @@ import { createSessionState } from "../lib/state"
 import { Logger } from "../lib/logger"
 import { rangePrompt } from "../lib/prompts/compress-range"
 import { messagePrompt } from "../lib/prompts/compress-message"
+import { messageFormat, rangeFormat } from "../lib/prompts/extensions/tool"
 
 const markers = [
     "[DCP: original submitted summary remains in stored history; represented by active compression 1.]",
@@ -119,42 +120,55 @@ for (const mode of ["range", "message"] as const)
         assert.deepEqual(state, before)
     })
 
-test("prompt cues exist in runtime strings without assuming rendered template visibility", () => {
+test("each tool description explains previews once and forbids copying them or archive markers", () => {
     for (const format of ["xml", "compact"] as const)
-        for (const prompt of [rangePrompt(format), messagePrompt(format)]) {
-            assert.ok(prompt.length > 100)
-            assert.ok(prompt.includes("NOT original submitted arguments or summary content"))
-            assert.ok(prompt.includes("or stop"))
+        for (const prompt of [
+            rangePrompt(format) + rangeFormat(format),
+            rangePrompt(format) + rangeFormat(format, true),
+            messagePrompt(format) + messageFormat(format),
+        ]) {
+            assert.equal(prompt.match(/display preview/g)?.length, 1)
+            assert.match(prompt, /not a compression failure.*retained in full/)
+            assert.match(prompt, /Never submit a preview or an archive marker.*or stop/)
         }
 })
 
-test("a copied shortened-view summary is rejected with an own-words instruction", () => {
+test("current and legacy preview endings are rejected, but quotations in prose are allowed", () => {
     const copied = shortenSummaryForView("Earlier decision and evidence. ".repeat(20))
-    for (const summary of [copied, `${copied}\n`, "My own words … [shortened in this view]"]) {
-        assert.throws(
-            () => validateSummaryContent(summary, "content[0]"),
-            /content\[0\]\.summary ends with "\[shortened in this view\]".*Write your own complete summary/,
-        )
-        assert.throws(
-            () =>
-                rangeArgs({
-                    topic: "Decision",
-                    content: [{ startId: "m0001", endId: "m0001", summary }],
-                }),
-            /own words/,
-        )
-        assert.throws(
-            () =>
-                messageArgs({
-                    topic: "Decision",
-                    content: [{ messageId: "m0001", topic: "Decision", summary }],
-                }),
-            /own words/,
-        )
-    }
-    assert.doesNotThrow(() =>
-        validateSummaryContent(`Quoting ${copied} mid-prose, then my own summary.`, "content[0]"),
-    )
+    const legacy = "My own words … [shortened in this view]"
+    for (const view of [copied, legacy])
+        for (const summary of [
+            view,
+            view.slice(view.indexOf("[")),
+            view.replace(/ /g, "\n\t") + "\n",
+        ]) {
+            assert.throws(
+                () => validateSummaryContent(summary, "content[0]"),
+                /content\[0\]\.summary ends with a display preview marker.*Write your own complete summary/,
+            )
+            assert.throws(
+                () =>
+                    rangeArgs({
+                        topic: "Decision",
+                        content: [{ startId: "m0001", endId: "m0001", summary }],
+                    }),
+                /own words/,
+            )
+            assert.throws(
+                () =>
+                    messageArgs({
+                        topic: "Decision",
+                        content: [{ messageId: "m0001", topic: "Decision", summary }],
+                    }),
+                /own words/,
+            )
+            assert.doesNotThrow(() =>
+                validateSummaryContent(
+                    `Quoting ${summary} mid-prose, then my own summary.`,
+                    "content[0]",
+                ),
+            )
+        }
 })
 
 test("missing or empty summary and IDs give actionable messages, in the schema and in validation", () => {

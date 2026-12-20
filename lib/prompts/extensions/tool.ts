@@ -4,11 +4,14 @@
 
 import type { IdFormat } from "../../message-ids"
 
+const previewGuidance =
+    "A display preview in an earlier compress call is normal, not a compression failure. The original argument is retained in full. Never submit a preview or an archive marker as a summary. Use the full rendered summary or source, or stop."
+
 export function rangeFormat(format: IdFormat = "xml", supportsRewrite = false): string {
     const ids = format === "compact" ? "@4@ or @b1@ (include both @ characters)" : "mNNNN or bN"
     return `
 THE FORMAT OF COMPRESS
-Archive markers in historical outgoing arguments are not summary content or the original submission. Use the actual rendered summary/source, or stop.
+${previewGuidance}
 
 \`\`\`
 {
@@ -42,7 +45,7 @@ export function messageFormat(format: IdFormat = "xml"): string {
             : "mNNNN (ignore metadata attributes like priority)"
     return `
 THE FORMAT OF COMPRESS
-Archive markers in historical outgoing arguments are not summary content or the original submission. Use the actual rendered summary/source, or stop.
+${previewGuidance}
 
 \`\`\`
 {

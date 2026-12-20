@@ -114,7 +114,8 @@ test("shortening honours 200 characters and word boundaries; fingerprints remain
         assert.equal(shortenSummaryForView("x".repeat(length)), "x".repeat(length))
     assert.equal(
         shortenSummaryForView("word ".repeat(100)),
-        "word ".repeat(40).trimEnd() + " … [shortened in this view]",
+        "word ".repeat(40).trimEnd() +
+            " … [Display preview only. Original argument retained in full. This is normal, not a compression failure.]",
     )
     const samples = ["\ud800", "\ud801", "\udc00", "\ufffd", "\ud800x\udc00", "\ufffdx\ufffd"]
     assert.equal(new Set(samples.map(summaryHash)).size, samples.length)

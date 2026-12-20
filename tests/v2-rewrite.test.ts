@@ -4,7 +4,7 @@ import fs from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { createHash } from "node:crypto"
 import { syncBuiltinESMExports } from "node:module"
-import { shortenSummaryForView } from "../lib/compress/summary"
+import { SHORTENED_SUMMARY_SUFFIX, shortenSummaryForView } from "../lib/compress/summary"
 const root = await fs.mkdtemp(resolve(".impl-private/c3-public-"))
 for (const key of [
     "HOME",
@@ -392,7 +392,7 @@ test("public primary lifecycle: native usage, rejected C atomicity, no advisory 
                         part.type === "tool-call" &&
                         part.name === "compress" &&
                         part.input.content.every((entry: any) =>
-                            entry.summary.endsWith(" … [shortened in this view]"),
+                            entry.summary.endsWith(SHORTENED_SUMMARY_SUFFIX),
                         ),
                 ),
         )

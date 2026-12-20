@@ -8,7 +8,6 @@ export function rangePrompt(format: IdFormat = "xml"): string {
     return `Collapse a range in the conversation into a detailed summary.
 
 THE SUMMARY
-Historical DCP outgoing-view replacement markers are NOT original submitted arguments or summary content. Use the actual rendered summary/source, or stop; never resubmit an archive marker as a replacement.
 Preserve the effective state needed for correct continuation, not an archive of the investigation. Include relevant technical detail from the selected range: file paths, function signatures, decisions, constraints, findings and tool outcomes.
 
 CURRENT STATE

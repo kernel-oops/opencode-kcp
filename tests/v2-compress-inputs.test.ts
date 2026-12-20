@@ -212,6 +212,7 @@ for (const mode of ["range", "message"] as const)
             assert.ok(event.messages.some((message) => message.id === "next"))
             const stored = JSON.parse(readFileSync(file, "utf8"))
             const block = stored.prune.messages.blocksById["1"]
+            assert.ok(block.summary.includes(summary.trim()))
             assert.ok(block.summary.includes("Retain synthetic acceptance evidence."))
             assert.equal(
                 block.originalSummaryHash,

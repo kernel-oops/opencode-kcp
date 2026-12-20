@@ -9,8 +9,9 @@ export function summaryHash(summary: string): string {
 export const COMPRESS_INPUT_ARCHIVE_MARKER =
     "[DCP outgoing-view replacement after completion: not the original submitted argument; original argument retained in actual history. Not summary content.]"
 
-/** Suffix of a replayed completed compress summary in the outgoing model view. */
-export const SHORTENED_SUMMARY_SUFFIX = " … [shortened in this view]"
+const PREVIEW_MARKER =
+    "[Display preview only. Original argument retained in full. This is normal, not a compression failure.]"
+export const SHORTENED_SUMMARY_SUFFIX = ` … ${PREVIEW_MARKER}`
 const SHORTENED_VIEW_LENGTH = 200
 
 /** First ~200 characters, cut at a word boundary, for the outgoing view only. */
@@ -22,7 +23,7 @@ export function shortenSummaryForView(summary: string): string {
 }
 
 export const MISSING_SUMMARY_MESSAGE =
-    "summary is required: write your own complete summary of everything in this range, in your own words. Earlier compress calls in this view show only shortened summaries; never copy them or leave summary out."
+    "summary is required: write your own complete summary of the selected content, in your own words. Never copy a preview from an earlier compress call."
 
 export const missingIdMessage = (field: string, example?: string) =>
     `${field} is required: copy an injected ID visible in the conversation${example ? ` (e.g. ${example})` : ""}; never leave it empty or out.`
@@ -40,9 +41,9 @@ export function validateSummaryContent(summary: string, prefix: string): void {
             `${prefix}.summary is DCP archive metadata, NOT summary content. Use the actual rendered summary/source, or stop; never resubmit the archive marker as a replacement.`,
         )
     }
-    if (value.endsWith("[shortened in this view]")) {
+    if (value.endsWith(PREVIEW_MARKER) || value.endsWith("[shortened in this view]")) {
         throw new Error(
-            `${prefix}.summary ends with "[shortened in this view]": that is a shortened copy of an earlier summary, shown only in this view, NOT summary content. Write your own complete summary of the selected range, in your own words.`,
+            `${prefix}.summary ends with a display preview marker, NOT summary content. Write your own complete summary of the selected content, in your own words.`,
         )
     }
 }

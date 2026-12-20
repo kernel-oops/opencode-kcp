@@ -454,6 +454,27 @@ const reasoningStripped = (message) => ({
 // The uncovered-stretch list a new build adds to a nudge, as it appears inside JSON.
 const GAP_LIST =
     /\\nLargest uncovered stretches: [^\\"]*\\nIf compression is warranted, prefer ordinary ranges of finished work\. Use these candidates only if their tags are still visible; keep active evidence and do not repeat the reminder in your reply\./g
+// Compare a copy so the actual requests, including the longer suffix, still drive size checks.
+function previewSuffixOnly(a, b) {
+    if (a.role !== "assistant" || b.role !== "assistant") return false
+    const oldSuffix = " … [shortened in this view]"
+    const newSuffix =
+        " … [Display preview only. Original argument retained in full. This is normal, not a compression failure.]"
+    const expected = structuredClone(a)
+    for (const part of expected.content) {
+        if (
+            part.type !== "tool-call" ||
+            part.name !== "compress" ||
+            !Array.isArray(part.input?.content)
+        )
+            continue
+        for (const entry of part.input.content)
+            if (typeof entry?.summary === "string" && entry.summary.endsWith(oldSuffix))
+                entry.summary = entry.summary.slice(0, -oldSuffix.length) + newSuffix
+    }
+    return JSON.stringify(expected) === JSON.stringify(b)
+}
+
 // frozen: ids whose nudge was already sent (persisted anchorStatus); they may never gain the list.
 function permitted(
     oldMessages,
@@ -495,7 +516,7 @@ function permitted(
     while (i < oldMessages.length) {
         const a = oldMessages[i],
             b = newMessages[j]
-        if (b && JSON.stringify(a) === JSON.stringify(b)) {
+        if (b && (JSON.stringify(a) === JSON.stringify(b) || previewSuffixOnly(a, b))) {
             i++
             j++
         } else if (a.role === "system" && !a.id && isText(a)) {
@@ -661,6 +682,28 @@ function carriedReasoning(messages, rows, model, openai) {
     return total
 }
 function selfTest() {
+    const call = (summary, name = "compress", role = "assistant") => ({
+        role,
+        content: [{ type: "tool-call", name, input: { content: [{ summary }] } }],
+    })
+    const old = "Evidence … [shortened in this view]"
+    const next =
+        "Evidence … [Display preview only. Original argument retained in full. This is normal, not a compression failure.]"
+    const original = call(old)
+    const updated = call(next)
+    const before = JSON.stringify([original, updated])
+    if (
+        !previewSuffixOnly(original, updated) ||
+        previewSuffixOnly(updated, original) ||
+        previewSuffixOnly(original, call("Changed " + next)) ||
+        previewSuffixOnly(original, { ...updated, id: "extra" }) ||
+        previewSuffixOnly(call(old + "."), call(next + ".")) ||
+        previewSuffixOnly(call(old, "other"), call(next, "other")) ||
+        previewSuffixOnly(call(old, "compress", "user"), call(next, "compress", "user")) ||
+        JSON.stringify([original, updated]) !== before
+    )
+        die("preview suffix controls failed")
+    console.log("ok preview suffix controls")
     const enc = (key) => ({
         type: "reasoning",
         text: "",
